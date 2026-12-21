@@ -1,0 +1,577 @@
+"""Isolated tests and numerical oracle validation for plugin ``iv_dc``.
+
+All filesystem writes stay strictly inside ``tmp_path``. The oracle test against
+the sibling ``../lab-suite/core/iv_core.py`` module gracefully skips on CI when
+that sibling checkout is absent, and must pass locally with zero divergences.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+from jsonschema import Draft202012Validator
+
+from engine.plugins.iv_dc.analysis import (
+    analyze_hysteresis_on_grid,
+    compute_differential_conductance,
+    compute_rectification_ratio,
+    extract_opv_parameters,
+    fit_ohmic_regime,
+    prepare_semilog,
+)
+from engine.plugins.iv_dc.parser import parse_iv_bytes
+from engine.plugins.iv_dc.plotting import render_iv_figure
+from scripts.oracle_compare import compare_numeric_payloads
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LAB_SUITE_ROOT = REPO_ROOT.parent / "lab-suite"
+LAB_SUITE_IV_CORE = LAB_SUITE_ROOT / "core" / "iv_core.py"
+ORACLE_SCRIPT = REPO_ROOT / "scripts" / "oracle_compare.py"
+
+DATASET_SCHEMA = json.loads((REPO_ROOT / "schemas" / "dataset.schema.json").read_text(encoding="utf-8"))
+DATASET_VALIDATOR = Draft202012Validator(DATASET_SCHEMA)
+RPC_SCHEMA = json.loads((REPO_ROOT / "schemas" / "rpc.schema.json").read_text(encoding="utf-8"))
+RPC_VALIDATOR = Draft202012Validator(RPC_SCHEMA)
+
+
+def _series_map(dataset: dict[str, Any]) -> dict[str, np.ndarray]:
+    return {s["name"]: np.asarray(s["values"], dtype=float) for s in dataset["series"]}
+
+
+def _make_biff2_xls(rows: list[list[Any]]) -> bytes:
+    """Build a minimal valid binary BIFF2 ``.xls`` workbook readable by ``xlrd``."""
+
+    def rec(rec_type: int, data: bytes = b"") -> bytes:
+        return struct.pack("<HH", rec_type, len(data)) + data
+
+    parts = [rec(0x0009, struct.pack("<HH", 0x0002, 0x0010))]  # BOF BIFF2 worksheet
+    for r_idx, row in enumerate(rows):
+        for c_idx, val in enumerate(row):
+            if isinstance(val, (int, float)):
+                parts.append(rec(0x0003, struct.pack("<HH3sd", r_idx, c_idx, b"\x00\x00\x00", float(val))))
+            else:
+                encoded = str(val).encode("latin-1", errors="replace")
+                parts.append(
+                    rec(0x0004, struct.pack("<HH3sB", r_idx, c_idx, b"\x00\x00\x00", len(encoded)) + encoded)
+                )
+    parts.append(rec(0x000A))  # EOF
+    return b"".join(parts)
+
+
+def _assert_no_non_finite(payload: Any, path: str = "<root>") -> None:
+    if isinstance(payload, float):
+        assert np.isfinite(payload), f"Non-finite float at {path}: {payload!r}"
+    elif isinstance(payload, dict):
+        for k, v in payload.items():
+            _assert_no_non_finite(v, f"{path}.{k}")
+    elif isinstance(payload, list):
+        for i, item in enumerate(payload):
+            _assert_no_non_finite(item, f"{path}[{i}]")
+
+
+def test_parse_multi_dialect_units_hysteresis_and_saturation(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1) CSV semicolon + decimal comma + mV / µA + cyclic hysteresis
+    csv_br = (
+        "Tempo (s);Tensão (mV);Corrente (µA)\n"
+        "0,0;-1000;-20,0\n"
+        "1,0;0;0,0\n"
+        "2,0;1000;20,0\n"
+        "3,0;0;2,0\n"
+        "4,0;-1000;-18,0\n"
+    ).encode("utf-8-sig")
+    ds_br = parse_iv_bytes(csv_br, "amostra_br.csv")
+    DATASET_VALIDATOR.validate(ds_br)
+    s_br = _series_map(ds_br)
+    assert np.allclose(s_br["voltage"], [-1.0, 0.0, 1.0, 0.0, -1.0])
+    assert np.allclose(s_br["current"], [-20e-6, 0.0, 20e-6, 2e-6, -18e-6])
+    assert ds_br["metadata"]["has_hysteresis"] is True
+    assert ds_br["metadata"]["source_unit_v"] == "mV"
+    assert ds_br["metadata"]["source_unit_i"] == "µA"
+
+    # 2) TSV mixed text column + mA
+    tsv_mixed = (
+        "Estado\tTime (s)\tE (V)\tIm (mA)\n"
+        "escuro\t0\t-1,0\t-5,0\n"
+        "escuro\t1\t0,0\t0,0\n"
+        "luz\t2\t1,0\t15,0\n"
+    ).encode("utf-8-sig")
+    ds_tsv = parse_iv_bytes(tsv_mixed, "diodo.tsv")
+    DATASET_VALIDATOR.validate(ds_tsv)
+    s_tsv = _series_map(ds_tsv)
+    assert np.allclose(s_tsv["voltage"], [-1.0, 0.0, 1.0])
+    assert np.allclose(s_tsv["current"], [-5e-3, 0.0, 15e-3])
+
+    # 3) LabWorks log file with truncated lines and Source=Current / Measure=Voltage swap
+    labworks_txt = "\n".join(
+        [
+            "LabWorks Log Data File",
+            "[Header]",
+            "Source Function=Current",
+            "Measure Function=Voltage",
+            "[Data]",
+            "Time Stamp (sec),Source,Measure",
+            "0.0,1.0e-6,0.5",
+            "0.5,",
+            "1.0,2.0e-6,1.0",
+            "2.0,3.0e-6,1.5",
+            "[Summary]",
+            "Status=OK",
+        ]
+    ).encode("utf-8")
+    ds_lw = parse_iv_bytes(labworks_txt, "swap_iv.txt")
+    DATASET_VALIDATOR.validate(ds_lw)
+    assert ds_lw["metadata"]["parser_origin"] == "labworks"
+    s_lw = _series_map(ds_lw)
+    assert np.allclose(s_lw["voltage"], [0.5, 1.0, 1.5])
+    assert np.allclose(s_lw["current"], [1e-6, 2e-6, 3e-6])
+    assert any("incompleta" in w for w in ds_lw["metadata"]["warnings"])
+
+    # 4) Binary .xls (Keithley 4200 DrainV/DrainI) — must emit zero stdout bytes
+    xls_bytes = _make_biff2_xls(
+        [
+            ["Keithley 4200-SCS", "IV Sweep"],
+            ["DrainV (V)", "DrainI (mA)"],
+            [-1.0, -2.0],
+            [0.0, 0.0],
+            [1.0, 2.0],
+            [2.0, 4.0],
+        ]
+    )
+    ds_xls = parse_iv_bytes(xls_bytes, "keithley4200.xls")
+    DATASET_VALIDATOR.validate(ds_xls)
+    assert ds_xls["metadata"]["parser_origin"] == "keithley_xls"
+    s_xls = _series_map(ds_xls)
+    assert np.allclose(s_xls["voltage"], [-1.0, 0.0, 1.0, 2.0])
+    assert np.allclose(s_xls["current"], [-2e-3, 0.0, 2e-3, 4e-3])
+    assert capsys.readouterr().out == ""
+
+    # 5) Compliance / saturation plateau detection + current density J header
+    dat_sat = (
+        "Voltage (V)   Current (A)\n"
+        "0.0   0.0\n"
+        "1.0   0.5e-3\n"
+        "2.0   1.0e-3\n"
+        "3.0   1.0e-3\n"
+        "4.0   1.0e-3\n"
+    ).encode("utf-8")
+    ds_sat = parse_iv_bytes(dat_sat, "compliance.dat")
+    DATASET_VALIDATOR.validate(ds_sat)
+    assert ds_sat["metadata"]["saturation_detected"] is True
+    assert ds_sat["metadata"]["n_saturated_points"] == 3
+    assert ds_sat["metadata"]["saturation_current_a"] == pytest.approx(1e-3, rel=1e-9)
+
+    jv_csv = "Voltage (V),J (mA/cm²)\n0.0,-15.0\n0.5,-10.0\n0.8,0.0\n".encode("utf-8")
+    ds_jv = parse_iv_bytes(jv_csv, "opv_j.csv")
+    DATASET_VALIDATOR.validate(ds_jv)
+    assert ds_jv["metadata"]["input_is_current_density"] is True
+    assert ds_jv["metadata"]["input_j_unit"] == "mA/cm²"
+    assert ds_jv["series"][1]["unit"] == "mA/cm²"
+
+
+def test_ohmic_fit_window_and_outlier_mask() -> None:
+    v = np.linspace(-2.0, 4.0, 61)
+    # Non-linear below 0 V; exact ohmic R = 1000 Ω for V >= 0 V
+    i = np.where(v >= 0.0, v / 1000.0 + 1e-5, v / 5000.0)
+    mask = [False] * len(v)
+    # Corrupt one point inside the ohmic window and mask it out
+    outlier_idx = 40
+    i[outlier_idx] = 0.05
+    mask[outlier_idx] = True
+
+    fit = fit_ohmic_regime(
+        v, i, outlier_mask=mask, v_min=0.0, v_max=4.0, thickness_cm=0.02, area_cm2=0.10
+    )
+    assert fit["n_masked_excluded"] == 1
+    assert fit["r_ohms"] == pytest.approx(1000.0, rel=1e-9)
+    assert fit["conductance_s"] == pytest.approx(1e-3, rel=1e-9)
+    assert fit["r2"] == pytest.approx(1.0, abs=1e-12)
+    assert fit["intercept_a"] == pytest.approx(1e-5, abs=1e-12)
+    assert fit["sigma_sm"] == pytest.approx(0.02, rel=1e-9)
+
+    semi = prepare_semilog([-1.0, 0.0, 1.0], [-1e-4, 0.0, 5e-3], outlier_mask=[False, False, True])
+    assert semi["voltage_v"] == [-1.0]
+    assert semi["n_discarded"] == 2
+
+    rr_inf = compute_rectification_ratio([-1.0, 0.0, 1.0], [0.0, 0.0, 1e-3], v0=1.0)
+    assert rr_inf["is_infinite"] is True
+    assert rr_inf["ratio"] is None
+    _assert_no_non_finite(rr_inf)
+
+
+def test_opv_extraction_mask_and_dark_curve() -> None:
+    v = np.linspace(-0.2, 1.0, 121)
+    # Realistic OPV J-V in mA/cm² (4th quadrant power generation, Voc ≈ 0.79 V)
+    j_ma_cm2 = -15.0 + 1e-5 * (np.exp(18.0 * v) - 1.0)
+    area_cm2 = 0.1
+    i_amps = j_ma_cm2 * 1e-3 * area_cm2
+
+    # Inject spike and mask it
+    mask = [False] * len(v)
+    i_corrupted = i_amps.copy()
+    i_corrupted[60] = 5e-2
+    mask[60] = True
+
+    pv_clean = extract_opv_parameters(v, i_amps, area_cm2=area_cm2, irradiance=100.0)
+    pv_masked = extract_opv_parameters(
+        v, i_corrupted, outlier_mask=mask, area_cm2=area_cm2, irradiance=100.0
+    )
+    assert pv_clean["valid_pv"] is True
+    assert pv_masked["valid_pv"] is True
+    assert pv_masked["n_masked_excluded"] == 1
+    assert pv_masked["metrics"]["j_sc_ma_cm2"] == pytest.approx(15.0, rel=1e-4)
+    assert pv_masked["metrics"]["pce_pct"] == pytest.approx(pv_clean["metrics"]["pce_pct"], rel=1e-2)
+    assert 0.5 < pv_clean["metrics"]["v_oc_v"] < 1.05
+    assert 40.0 < pv_clean["metrics"]["ff_pct"] < 95.0
+
+    # Sign inversion yields identical PV metrics
+    pv_inv = extract_opv_parameters(v, -i_amps, area_cm2=area_cm2, irradiance=100.0, invert_current=True)
+    assert pv_inv["metrics"]["pce_pct"] == pytest.approx(pv_clean["metrics"]["pce_pct"], rel=1e-12)
+
+    # Dark curve produces no power and emits zero NaNs
+    i_dark = 1e-6 * (np.exp(10.0 * v) - 1.0)
+    pv_dark = extract_opv_parameters(v, i_dark, area_cm2=area_cm2, irradiance=100.0)
+    assert pv_dark["valid_pv"] is False
+    assert pv_dark["metrics"]["pce_pct"] is None
+    _assert_no_non_finite(pv_dark)
+
+
+def test_oracle_parity_against_lab_suite_iv_core(tmp_path: Path) -> None:
+    if not LAB_SUITE_IV_CORE.is_file():
+        pytest.skip(f"Sibling oracle repository not available at {LAB_SUITE_IV_CORE}")
+
+    if str(LAB_SUITE_ROOT) not in sys.path:
+        sys.path.insert(0, str(LAB_SUITE_ROOT))
+
+    from core import iv_core  # type: ignore[import-not-found]
+
+    # 1) Ohmic regression
+    v_ohm = np.linspace(-5.0, 5.0, 41)
+    i_ohm = v_ohm / 2500.0 + 1.5e-6
+    act_ohm = fit_ohmic_regime(v_ohm, i_ohm, geom_factor=5.1)
+    exp_ohm = iv_core.ajustar_regime_ohmico(v_ohm, i_ohm, fator_geom=5.1)
+
+    # 2) Rectification
+    v_diode = np.linspace(-2.0, 2.0, 81)
+    i_diode = np.where(v_diode >= 0.0, 1e-3 * (np.exp(2.0 * v_diode) - 1.0), -1e-7 * (np.exp(-v_diode) - 1.0))
+    act_rr = compute_rectification_ratio(v_diode, i_diode, v0=1.5)
+    exp_rr = iv_core.calcular_razao_retificacao(v_diode, i_diode, v0=1.5)
+
+    # 3) Differential conductance (dI/dV + SavGol)
+    v_nl = np.linspace(-2.0, 2.0, 81)
+    i_nl = 2e-4 * v_nl + 5e-5 * (v_nl**3)
+    act_d = compute_differential_conductance(v_nl, i_nl, smooth_window=7)
+    exp_d = iv_core.calcular_condutancia_diferencial(v_nl, i_nl, suavizar_janela=7)
+
+    # 4) Hysteresis on grid
+    v_grid = np.linspace(0.0, 2.0, 101)
+    i_fwd = 1e-3 * v_grid + 2e-3
+    i_rev = 1e-3 * v_grid
+    act_h = analyze_hysteresis_on_grid(v_grid, i_fwd, i_rev, area_cm2=0.25)
+    exp_h = iv_core.analisar_histerese_iv(v_grid, i_fwd, i_rev, area_cm2=0.25)
+
+    # 5) Single-sweep OPV (Voc ≈ 0.79 V inside [-0.2, 1.0])
+    v_pv = np.linspace(-0.2, 1.0, 121)
+    i_pv = (-15.0 + 1e-5 * (np.exp(18.0 * v_pv) - 1.0)) * 1e-3 * 0.1
+    act_pv = extract_opv_parameters(v_pv, i_pv, area_cm2=0.1, irradiance=100.0)
+    exp_pv = iv_core.extrair_parametros_fotovoltaicos(v_pv, i_pv, area_cm2=0.1, irradiancia=100.0)
+
+    # 6) Cyclic OPV
+    v_pv_cyc = np.concatenate([v_pv, v_pv[::-1]])
+    i_pv_cyc = np.concatenate([i_pv, i_pv[::-1] * 0.96])
+    act_cyc = extract_opv_parameters(v_pv_cyc, i_pv_cyc, area_cm2=0.1, irradiance=100.0)
+    exp_cyc = iv_core.extrair_parametros_fotovoltaicos(v_pv_cyc, i_pv_cyc, area_cm2=0.1, irradiancia=100.0)
+
+    actual_payload = {
+        "ohmic": {
+            "slope": act_ohm["slope_a_per_v"],
+            "intercept": act_ohm["intercept_a"],
+            "r_ohms": act_ohm["r_ohms"],
+            "r2": act_ohm["r2"],
+            "rmse_a": act_ohm["rmse_a"],
+            "sigma_sm": act_ohm["sigma_sm"],
+            "resistivity_ohm_m": act_ohm["resistivity_ohm_m"],
+        },
+        "rectification": {
+            "ratio": act_rr["ratio"],
+            "log10_ratio": act_rr["log10_ratio"],
+            "i_pos_a": act_rr["i_pos_a"],
+            "i_neg_a": act_rr["i_neg_a"],
+        },
+        "didv": {
+            "g_diff_s": act_d["g_diff_s"],
+            "g_diff_mean_s": act_d["g_diff_mean_s"],
+            "g_diff_max_s": act_d["g_diff_max_s"],
+            "r_diff_median_ohm": act_d["r_diff_median_ohm"],
+        },
+        "hysteresis": {
+            "area_w": act_h["area_histerese_w"],
+            "area_signed_w": act_h["area_histerese_signed_w"],
+            "max_opening_a": act_h["max_opening_a"],
+            "area_w_cm2": act_h["area_histerese_w_cm2"],
+            "norm_pct": act_h["normalized_hysteresis_pct"],
+        },
+        "opv_single": {
+            "j_sc": act_pv["metrics"]["j_sc_ma_cm2"],
+            "v_oc": act_pv["metrics"]["v_oc_v"],
+            "v_mp": act_pv["metrics"]["v_mp_v"],
+            "j_mp": act_pv["metrics"]["j_mp_ma_cm2"],
+            "p_max": act_pv["metrics"]["p_max_mw_cm2"],
+            "ff_pct": act_pv["metrics"]["ff_pct"],
+            "pce_pct": act_pv["metrics"]["pce_pct"],
+            "r_s": act_pv["metrics"]["r_s_ohm_cm2"],
+            "r_sh": act_pv["metrics"]["r_sh_ohm_cm2"],
+        },
+        "opv_cyclic": {
+            "j_sc": act_cyc["metrics"]["j_sc_ma_cm2"],
+            "v_oc": act_cyc["metrics"]["v_oc_v"],
+            "p_max": act_cyc["metrics"]["p_max_mw_cm2"],
+            "ff_pct": act_cyc["metrics"]["ff_pct"],
+            "pce_pct": act_cyc["metrics"]["pce_pct"],
+        },
+    }
+    expected_payload = {
+        "ohmic": {
+            "slope": exp_ohm["slope"],
+            "intercept": exp_ohm["intercept"],
+            "r_ohms": exp_ohm["r_ohms"],
+            "r2": exp_ohm["r2"],
+            "rmse_a": exp_ohm["rmse_a"],
+            "sigma_sm": exp_ohm["sigma_sm"],
+            "resistivity_ohm_m": exp_ohm["resistivity_ohm_m"],
+        },
+        "rectification": {
+            "ratio": exp_rr["razao_retificacao"],
+            "log10_ratio": exp_rr["log10_rr"],
+            "i_pos_a": exp_rr["i_pos"],
+            "i_neg_a": exp_rr["i_neg"],
+        },
+        "didv": {
+            "g_diff_s": [float(x) for x in exp_d["g_diff_s"]],
+            "g_diff_mean_s": exp_d["g_diff_media_s"],
+            "g_diff_max_s": exp_d["g_diff_max_s"],
+            "r_diff_median_ohm": exp_d["r_diff_mediana_ohm"],
+        },
+        "hysteresis": {
+            "area_w": exp_h["area_histerese_w"],
+            "area_signed_w": exp_h["area_histerese_signed_w"],
+            "max_opening_a": exp_h["abertura_max_a"],
+            "area_w_cm2": exp_h["area_histerese_w_cm2"],
+            "norm_pct": exp_h["histerese_normalizada_pct"],
+        },
+        "opv_single": {
+            "j_sc": exp_pv["j_sc_ma_cm2"],
+            "v_oc": exp_pv["v_oc_v"],
+            "v_mp": exp_pv["v_max_v"],
+            "j_mp": exp_pv["j_max_ma_cm2"],
+            "p_max": exp_pv["p_max_mw_cm2"],
+            "ff_pct": exp_pv["ff_pct"],
+            "pce_pct": exp_pv["eta_pct"],
+            "r_s": exp_pv["r_s_ohm_cm2"],
+            "r_sh": exp_pv["r_sh_ohm_cm2"],
+        },
+        "opv_cyclic": {
+            "j_sc": exp_cyc["j_sc_ma_cm2"],
+            "v_oc": exp_cyc["v_oc_v"],
+            "p_max": exp_cyc["p_max_mw_cm2"],
+            "ff_pct": exp_cyc["ff_pct"],
+            "pce_pct": exp_cyc["eta_pct"],
+        },
+    }
+
+    diffs = compare_numeric_payloads(actual_payload, expected_payload, rtol=1e-9, atol=1e-12)
+    assert diffs == [], "Oracle divergences found:\n" + "\n".join(diffs)
+
+    actual_json = tmp_path / "actual.json"
+    expected_json = tmp_path / "expected.json"
+    actual_json.write_text(json.dumps(actual_payload, indent=2), encoding="utf-8")
+    expected_json.write_text(json.dumps(expected_payload, indent=2), encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ORACLE_SCRIPT),
+            str(actual_json),
+            str(expected_json),
+            "--rtol",
+            "1e-9",
+            "--atol",
+            "1e-12",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "OK: payloads match within tolerance" in proc.stdout
+
+
+def test_export_figures_valid_magic_bytes_and_no_figure_leak(tmp_path: Path) -> None:
+    before_figs = set(plt.get_fignums())
+    v = np.linspace(-0.2, 1.0, 61)
+    i = (-14.0 + 1e-5 * (np.exp(14.0 * v) - 1.0)) * 1e-3 * 0.1
+    series = [{"label": "OPV-01", "voltage": v.tolist(), "current": i.tolist(), "outlier_mask": [False] * len(v)}]
+
+    # PNG written to disk at 300 DPI
+    png_path = tmp_path / "iv_linear.png"
+    res_png = render_iv_figure(series, mode="linear", fmt="PNG", dpi=300, output_path=png_path)
+    assert png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert res_png["dpi"] == 300
+
+    # SVG returned as base64
+    res_svg = render_iv_figure(series, mode="opv_combined", fmt="SVG", dpi=300, options={"area_cm2": 0.1})
+    svg_bytes = base64.b64decode(res_svg["image_base64"])
+    assert b"<svg" in svg_bytes
+
+    # PDF written at 600 DPI
+    pdf_path = tmp_path / "iv_semilog.pdf"
+    res_pdf = render_iv_figure(series, mode="semilog", fmt="PDF", dpi=600, output_path=pdf_path)
+    assert pdf_path.read_bytes().startswith(b"%PDF-")
+    assert res_pdf["dpi"] == 600
+
+    after_figs = set(plt.get_fignums())
+    assert after_figs == before_figs
+
+
+def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-m", "engine.rpc_server", "--data-dir", str(tmp_path)],
+        cwd=str(REPO_ROOT),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+
+    def send(obj: dict[str, Any]) -> None:
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps(obj, separators=(",", ":")) + "\n")
+        proc.stdin.flush()
+
+    def recv_result(req_id: str) -> dict[str, Any]:
+        assert proc.stdout is not None
+        for _ in range(30):
+            raw = proc.stdout.readline()
+            assert raw, "Unexpected EOF from rpc_server stdout"
+            assert "NaN" not in raw and "Infinity" not in raw, f"Non-finite token in frame: {raw}"
+            frame = json.loads(raw)
+            RPC_VALIDATOR.validate(frame)
+            if frame.get("id") == req_id:
+                assert "result" in frame, f"RPC error for {req_id}: {frame}"
+                return frame["result"]
+        raise AssertionError(f"Timed out waiting for {req_id}")
+
+    try:
+        send({"jsonrpc": "2.0", "id": "list", "method": "system.list_plugins"})
+        listed = recv_result("list")
+        assert listed["plugin_errors"] == []
+        ids = [p["id"] for p in listed["plugins"]]
+        assert "iv_dc" in ids
+        iv_manifest = next(p for p in listed["plugins"] if p["id"] == "iv_dc")
+        assert iv_manifest["order"] == 10
+
+        v_arr = np.linspace(-0.2, 1.0, 41)
+        i_arr = (-15.0 + 1e-5 * (np.exp(18.0 * v_arr) - 1.0)) * 1e-3 * 0.1
+        csv_text = "Voltage (V),Current (A)\n" + "\n".join(
+            f"{v:.6f},{i:.8e}" for v, i in zip(v_arr, i_arr, strict=True)
+        )
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": "parse",
+                "method": "plugin.iv_dc.parse_files",
+                "params": {"files": [{"name": "opv_demo.csv", "content_text": csv_text}]},
+            }
+        )
+        parsed = recv_result("parse")
+        assert len(parsed["datasets"]) == 1
+        ds = parsed["datasets"][0]
+        DATASET_VALIDATOR.validate(ds)
+        s = _series_map(ds)
+
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": "lin",
+                "method": "plugin.iv_dc.analyze_linear",
+                "params": {
+                    "voltage": s["voltage"].tolist(),
+                    "current": s["current"].tolist(),
+                    "sweep_sign": s["sweep_sign"].tolist(),
+                    "outlier_mask": ds["outlier_mask"],
+                },
+            }
+        )
+        lin = recv_result("lin")
+        assert lin["ohmic"]["n_points"] == len(v_arr)
+        _assert_no_non_finite(lin)
+
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": "opv",
+                "method": "plugin.iv_dc.analyze_opv",
+                "params": {
+                    "voltage": s["voltage"].tolist(),
+                    "current": s["current"].tolist(),
+                    "outlier_mask": ds["outlier_mask"],
+                    "area_cm2": 0.1,
+                    "irradiance": 100.0,
+                },
+            }
+        )
+        opv = recv_result("opv")
+        assert opv["valid_pv"] is True
+        assert opv["metrics"]["pce_pct"] > 0.0
+        _assert_no_non_finite(opv)
+
+        out_png = tmp_path / "rpc_export.png"
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": "exp",
+                "method": "plugin.iv_dc.export_figure",
+                "params": {
+                    "mode": "opv_jv",
+                    "format": "PNG",
+                    "dpi": 300,
+                    "output_path": str(out_png),
+                    "options": {"area_cm2": 0.1},
+                    "series": [
+                        {
+                            "label": "OPV Demo",
+                            "voltage": s["voltage"].tolist(),
+                            "current": s["current"].tolist(),
+                            "outlier_mask": ds["outlier_mask"],
+                        }
+                    ],
+                },
+            }
+        )
+        exp = recv_result("exp")
+        assert exp["output_path"] == str(out_png)
+        assert out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+        assert proc.stdin is not None
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

@@ -1,10 +1,13 @@
 import { useWorkbenchStore } from "../core/store";
+import { uiPluginRegistry } from "../plugins/registry";
 
 interface InspectorPanelProps {
   width: number;
 }
 
 export function InspectorPanel({ width }: InspectorPanelProps) {
+  const activeViewId = useWorkbenchStore((s) => s.activeViewId);
+  const plugins = useWorkbenchStore((s) => s.plugins);
   const project = useWorkbenchStore((s) => s.project);
   const projectPath = useWorkbenchStore((s) => s.projectPath);
   const engineStatus = useWorkbenchStore((s) => s.engineStatus);
@@ -13,6 +16,25 @@ export function InspectorPanel({ width }: InspectorPanelProps) {
   const updateProject = useWorkbenchStore((s) => s.updateProject);
   const pastLen = useWorkbenchStore((s) => s.past.length);
   const futureLen = useWorkbenchStore((s) => s.future.length);
+
+  if (activeViewId !== "workbench") {
+    const manifest = plugins.find((p) => p.id === activeViewId);
+    const entry = uiPluginRegistry.get(activeViewId);
+    if (manifest && entry?.InspectorView) {
+      const PluginInspector = entry.InspectorView;
+      return (
+        <aside className="panel" style={{ width }} aria-label="Inspetor">
+          <div className="panel-header">
+            <span>Inspetor · {manifest.id}</span>
+            <span className="mono">v{manifest.version}</span>
+          </div>
+          <div className="panel-body">
+            <PluginInspector manifest={manifest} />
+          </div>
+        </aside>
+      );
+    }
+  }
 
   return (
     <aside className="panel" style={{ width }} aria-label="Inspetor">

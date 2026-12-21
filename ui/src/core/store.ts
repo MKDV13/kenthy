@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { uiPluginRegistry } from "../plugins/registry";
 import { getBridge } from "./bridge";
 import type {
   ActiveTask,
@@ -180,6 +181,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({
         engineStatus: "offline",
         engineError: "Preview web sem runtime Tauri conectado.",
+        plugins: uiPluginRegistry.listFallbackManifests(),
       });
       return;
     }
@@ -338,9 +340,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
       const loaded = await bridge.loadProjectFile(selected);
+      const nextActive =
+        loaded.active_plugin &&
+        (uiPluginRegistry.has(loaded.active_plugin) ||
+          get().plugins.some((p) => p.id === loaded.active_plugin))
+          ? loaded.active_plugin
+          : get().activeViewId;
       set({
         project: loaded,
         projectPath: selected,
+        activeViewId: nextActive,
         isDirty: false,
         past: [],
         future: [],

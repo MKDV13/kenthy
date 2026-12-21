@@ -1,5 +1,12 @@
-import { AlertTriangle, FlaskConical, LayoutDashboard } from "lucide-react";
+import { Activity, AlertTriangle, FlaskConical, LayoutDashboard } from "lucide-react";
 import { useWorkbenchStore } from "../core/store";
+
+function renderPluginIcon(iconName: string) {
+  if (iconName === "activity") {
+    return <Activity size={18} />;
+  }
+  return <FlaskConical size={18} />;
+}
 
 export function PluginRail() {
   const plugins = useWorkbenchStore((s) => s.plugins);
@@ -29,7 +36,7 @@ export function PluginRail() {
           onClick={() => setActiveView(plugin.id)}
           title={`${plugin.name} v${plugin.version}`}
         >
-          <FlaskConical size={18} />
+          {renderPluginIcon(plugin.icon)}
           <span>{plugin.id.slice(0, 6)}</span>
         </button>
       ))}

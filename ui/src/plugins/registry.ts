@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { PluginManifest } from "../core/types";
+import { ivDcPlugin } from "./iv_dc";
 
 export interface PluginViewProps {
   manifest: PluginManifest;
@@ -9,6 +10,7 @@ export interface UiPluginEntry {
   id: string;
   MainView: ComponentType<PluginViewProps>;
   InspectorView?: ComponentType<PluginViewProps>;
+  fallbackManifest?: PluginManifest;
 }
 
 /**
@@ -39,9 +41,17 @@ export class UiPluginRegistry {
     return Array.from(this.entries.keys()).sort();
   }
 
+  listFallbackManifests(): PluginManifest[] {
+    return Array.from(this.entries.values())
+      .map((entry) => entry.fallbackManifest)
+      .filter((m): m is PluginManifest => m !== undefined)
+      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  }
+
   clear(): void {
     this.entries.clear();
   }
 }
 
 export const uiPluginRegistry = new UiPluginRegistry();
+uiPluginRegistry.register(ivDcPlugin);

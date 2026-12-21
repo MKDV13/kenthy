@@ -217,6 +217,24 @@ async fn load_project_file(path: String) -> Result<KthProject, String> {
     .map_err(|e| e.to_string())?
 }
 
+fn write_utf8_text_file(path: &std::path::Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(path, content.as_bytes()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn write_text_file(path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        write_utf8_text_file(&PathBuf::from(&path), &content)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn open_logs_dir(state: State<'_, AppState>) -> Result<String, String> {
     let dir = &state.logs_dir;
@@ -303,6 +321,7 @@ pub fn run() {
             cancel_request,
             save_project_file,
             load_project_file,
+            write_text_file,
             open_logs_dir,
         ])
         .build(tauri::generate_context!())
@@ -313,4 +332,20 @@ pub fn run() {
             shutdown_sidecar(app_handle);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_utf8_text_file;
+    use tempfile::TempDir;
+
+    #[test]
+    fn writes_utf8_text_file_and_creates_parents() {
+        let dir = TempDir::new().expect("tempdir");
+        let target = dir.path().join("exports").join("iv_summary.csv");
+        let content = "V (V),I (µA)\n-1.0,-10.0\n1.0,10.0\n";
+        write_utf8_text_file(&target, content).expect("write utf8 csv");
+        let loaded = std::fs::read_to_string(&target).expect("read back csv");
+        assert_eq!(loaded, content);
+    }
 }

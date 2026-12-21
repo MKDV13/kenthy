@@ -8,6 +8,11 @@ import type {
 
 export const RPC_PROGRESS_EVENT = "kenthy://rpc-progress";
 
+export interface FileDialogFilter {
+  name: string;
+  extensions: string[];
+}
+
 export interface BridgeAdapter {
   isNative(): boolean;
   getAppInfo(): Promise<AppInfo>;
@@ -29,9 +34,12 @@ export interface BridgeAdapter {
   cancelRequest(requestId: string): Promise<{ request_id: string; cancelled: boolean }>;
   saveProjectFile(path: string, project: KthProject): Promise<void>;
   loadProjectFile(path: string): Promise<KthProject>;
+  writeTextFile(path: string, content: string): Promise<void>;
   openLogsDir(): Promise<string>;
   pickOpenProjectPath(): Promise<string | null>;
   pickSaveProjectPath(defaultName?: string): Promise<string | null>;
+  pickOpenFiles(filters: FileDialogFilter[], multiple?: boolean): Promise<string[]>;
+  pickSaveFile(defaultName: string, filters: FileDialogFilter[]): Promise<string | null>;
   subscribeRpcProgress(handler: (event: RpcProgressParams) => void): Promise<() => void>;
 }
 
@@ -79,11 +87,28 @@ function createFallbackAdapter(): BridgeAdapter {
     loadProjectFile: async () => {
       throw new Error(UNAVAILABLE_MESSAGE);
     },
+    writeTextFile: async (path, content) => {
+      if (typeof document !== "undefined" && typeof URL.createObjectURL === "function") {
+        const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = path.split(/[\\/]/).pop() || "export.csv";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+        return;
+      }
+      throw new Error(UNAVAILABLE_MESSAGE);
+    },
     openLogsDir: async () => {
       throw new Error(UNAVAILABLE_MESSAGE);
     },
     pickOpenProjectPath: async () => null,
     pickSaveProjectPath: async () => null,
+    pickOpenFiles: async () => [],
+    pickSaveFile: async () => null,
     subscribeRpcProgress: async () => () => undefined,
   };
 }
@@ -139,6 +164,10 @@ function createTauriAdapter(): BridgeAdapter {
       const { invoke } = await import("@tauri-apps/api/core");
       return invoke<KthProject>("load_project_file", { path });
     },
+    async writeTextFile(path, content) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("write_text_file", { path, content });
+    },
     async openLogsDir() {
       const { invoke } = await import("@tauri-apps/api/core");
       return invoke<string>("open_logs_dir");
@@ -157,6 +186,26 @@ function createTauriAdapter(): BridgeAdapter {
       const result = await save({
         defaultPath: defaultName,
         filters: [{ name: "Projeto Kenthy", extensions: ["kth"] }],
+      });
+      return typeof result === "string" ? result : null;
+    },
+    async pickOpenFiles(filters, multiple = true) {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const result = await open({
+        multiple,
+        directory: false,
+        filters,
+      });
+      if (Array.isArray(result)) {
+        return result.filter((item): item is string => typeof item === "string");
+      }
+      return typeof result === "string" ? [result] : [];
+    },
+    async pickSaveFile(defaultName, filters) {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const result = await save({
+        defaultPath: defaultName,
+        filters,
       });
       return typeof result === "string" ? result : null;
     },

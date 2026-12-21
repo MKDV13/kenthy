@@ -1,0 +1,46 @@
+{
+  "id": "iv_dc",
+  "name": "Curvas I×V DC & OPV",
+  "version": "1.0.0",
+  "icon": "activity",
+  "order": 10,
+  "description": "Leitura universal (CSV/TXT/DAT/TSV/XLS), ajuste ôhmico com janela interativa e máscara de outliers, semi-log/retificação, dI/dV, histerese, caracterização OPV (J×V, P×V) e exportação OriginPro em 300–600 DPI.",
+  "extensions": [".csv", ".txt", ".dat", ".tsv", ".xls"],
+  "actions": [
+    {
+      "name": "parse_files",
+      "label": "Importar Curvas I×V",
+      "description": "Lê arquivos .csv, .txt, .dat, .tsv ou .xls binários (Keithley 4200), detecta unidades, varredura ida/volta e saturação.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "analyze_linear",
+      "label": "Análise Linear & Elétrica",
+      "description": "Executa ajuste ôhmico em janela [v_min, v_max] com máscara de outliers, semi-log, razão de retificação, dI/dV e histerese.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "analyze_opv",
+      "label": "Caracterização Fotovoltaica (OPV)",
+      "description": "Normaliza J×V por área e irradiância e extrai Jsc, Voc, Vmp, Jmp, Pmax, FF, PCE, Rs e Rsh respeitando máscara de outliers.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "export_figure",
+      "label": "Exportar Figura de Publicação",
+      "description": "Gera figura Matplotlib em estilo OriginPro (PNG, SVG ou PDF) em 300–600 DPI com eixos e unidades físicas explícitas.",
+      "supports_progress": true,
+      "supports_cancel": true
+    }
+  ],
+  "capabilities": {
+    "import": true,
+    "export": true,
+    "fit": true,
+    "batch": true,
+    "streaming": true
+  }
+}
