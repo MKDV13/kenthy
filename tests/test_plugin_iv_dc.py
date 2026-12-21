@@ -79,6 +79,31 @@ def _assert_no_non_finite(payload: Any, path: str = "<root>") -> None:
             _assert_no_non_finite(item, f"{path}[{i}]")
 
 
+def test_plugin_discover_and_imports_stay_lazy() -> None:
+    code = (
+        "import sys; "
+        "from engine.registry import PluginRegistry; "
+        "reg = PluginRegistry(); "
+        "reg.discover(); "
+        "assert reg.list_errors() == []; "
+        "import engine.plugins.iv_dc.plugin; "
+        "import engine.plugins.iv_dc.parser; "
+        "import engine.plugins.iv_dc.analysis; "
+        "import engine.plugins.iv_dc.plotting; "
+        "forbidden = ('matplotlib', 'matplotlib.pyplot', 'scipy', 'pandas', 'numpy', 'xlrd'); "
+        "loaded = [m for m in forbidden if m in sys.modules]; "
+        "assert not loaded, f'Eager heavy imports detected: {loaded}'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 def test_parse_multi_dialect_units_hysteresis_and_saturation(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -549,10 +574,16 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
                 "method": "plugin.iv_dc.export_figure",
                 "params": {
                     "mode": "opv_jv",
-                    "format": "PNG",
-                    "dpi": 300,
                     "output_path": str(out_png),
                     "options": {"area_cm2": 0.1},
+                    "plot_style": {
+                        "preset": "presentation",
+                        "palette": "paul_tol",
+                        "dpi": 300,
+                        "format": "PNG",
+                        "grid": True,
+                        "ticks_in": True,
+                    },
                     "series": [
                         {
                             "label": "OPV Demo",
@@ -566,6 +597,8 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
         )
         exp = recv_result("exp")
         assert exp["output_path"] == str(out_png)
+        assert exp["plot_style"]["palette"] == "paul_tol"
+        assert exp["plot_style"]["preset"] == "presentation"
         assert out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
         assert proc.stdin is not None

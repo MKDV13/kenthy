@@ -9,13 +9,12 @@ All returned scalars are strictly finite floats or ``None`` (never NaN/Inf).
 from __future__ import annotations
 
 import math
-from typing import Any
-
-import numpy as np
-import pandas as pd
-from scipy.signal import savgol_filter
+from typing import TYPE_CHECKING, Any
 
 from engine.plugins.iv_dc.parser import classify_sweep
+
+if TYPE_CHECKING:
+    import numpy as np
 
 AM15G_IRRADIANCE_MW_CM2 = 100.0
 
@@ -53,13 +52,18 @@ J_UNITS_TO_MA_CM2: dict[str, float] = {
 
 
 def _finite_or_none(value: Any) -> float | None:
-    if value is None or isinstance(value, (bool, np.bool_)):
+    if value is None or isinstance(value, bool):
+        return None
+    cls = type(value)
+    if cls.__module__ == "numpy" and cls.__name__ == "bool_":
         return None
     fval = float(value)
     return fval if math.isfinite(fval) else None
 
 
 def _trapezoid_integral(y: np.ndarray, x: np.ndarray) -> float:
+    import numpy as np  # noqa: PLC0415
+
     fn = getattr(np, "trapezoid", None)
     if fn is not None:
         return float(fn(y, x))
@@ -97,6 +101,8 @@ def _apply_filters(
     branch: str = "all",
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Filter non-finite values, masked outliers, voltage window, and sweep branch."""
+    import numpy as np  # noqa: PLC0415
+
     if v.shape != y.shape:
         raise ValueError("Vetores de tensão e corrente devem ter o mesmo comprimento.")
 
@@ -139,6 +145,8 @@ def fit_ohmic_regime(
     area_cm2: float | None = None,
 ) -> dict[str, Any]:
     """Fit linear ohmic model ``I = G·V + b`` honoring outlier mask and voltage window."""
+    import numpy as np  # noqa: PLC0415
+
     v_arr = np.asarray(v, dtype=float)
     i_arr = np.asarray(i, dtype=float)
     out_arr = np.asarray(outlier_mask, dtype=bool) if outlier_mask is not None else None
@@ -235,6 +243,8 @@ def prepare_semilog(
     floor_abs: float = 1e-18,
 ) -> dict[str, Any]:
     """Prepare ``(V, |I|, log10|I|)`` safely for logarithmic plotting."""
+    import numpy as np  # noqa: PLC0415
+
     v_arr = np.asarray(v, dtype=float)
     i_arr = np.asarray(i, dtype=float)
     out_arr = np.asarray(outlier_mask, dtype=bool) if outlier_mask is not None else np.zeros(len(v_arr), dtype=bool)
@@ -263,6 +273,9 @@ def compute_rectification_ratio(
     floor_current: float = 1e-18,
 ) -> dict[str, Any]:
     """Compute rectification ratio ``RR = |I(+V0)| / |I(-V0)|`` via sorted interpolation."""
+    import numpy as np  # noqa: PLC0415
+    import pandas as pd  # noqa: PLC0415
+
     v0_val = float(v0)
     if not math.isfinite(v0_val) or v0_val <= 0.0:
         raise ValueError("A tensão de referência V0 deve ser positiva (> 0 V).")
@@ -340,6 +353,9 @@ def compute_differential_conductance(
     floor_g: float = 1e-18,
 ) -> dict[str, Any]:
     """Compute differential conductance ``dI/dV`` (S) and differential resistance (Ω)."""
+    import numpy as np  # noqa: PLC0415
+    import pandas as pd  # noqa: PLC0415
+
     v_ok, i_ok, _ = _apply_filters(
         np.asarray(v, dtype=float),
         np.asarray(i, dtype=float),
@@ -367,6 +383,8 @@ def compute_differential_conductance(
             win -= 1
         ord_eff = min(int(poly_order), win - 1)
         if win >= 5 and ord_eff >= 1 and win > ord_eff:
+            from scipy.signal import savgol_filter  # noqa: PLC0415
+
             i_proc = savgol_filter(i_u, window_length=win, polyorder=ord_eff)
             window_used = win
 
@@ -411,6 +429,8 @@ def analyze_hysteresis_on_grid(
     area_cm2: float | None = None,
 ) -> dict[str, Any]:
     """Quantify electrical hysteresis between forward and reverse branches on a common grid."""
+    import numpy as np  # noqa: PLC0415
+
     v_arr = np.asarray(v_grid, dtype=float)
     fwd = np.asarray(i_forward, dtype=float)
     rev = np.asarray(i_reverse, dtype=float)
@@ -474,6 +494,9 @@ def analyze_hysteresis(
     n_grid: int = 101,
 ) -> dict[str, Any]:
     """Separate forward/reverse branches, interpolate on overlap grid, and quantify hysteresis."""
+    import numpy as np  # noqa: PLC0415
+    import pandas as pd  # noqa: PLC0415
+
     v_arr = np.asarray(v, dtype=float)
     i_arr = np.asarray(i, dtype=float)
     out_arr = np.asarray(outlier_mask, dtype=bool) if outlier_mask is not None else np.zeros(len(v_arr), dtype=bool)
@@ -544,6 +567,8 @@ def analyze_hysteresis(
 def _estimate_local_resistance_ohm_cm2(
     v_ord: np.ndarray, j_ma_cm2: np.ndarray, v_target: float
 ) -> float | None:
+    import numpy as np  # noqa: PLC0415
+
     if len(v_ord) < 2 or not math.isfinite(v_target):
         return None
 
@@ -570,6 +595,9 @@ def _estimate_local_resistance_ohm_cm2(
 
 
 def _collapse_cyclic_jv(v_ok: np.ndarray, j_ok: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    import numpy as np  # noqa: PLC0415
+    import pandas as pd  # noqa: PLC0415
+
     dv_ok = np.diff(v_ok)
     is_cyclic = bool(np.any(dv_ok > 1e-12) and np.any(dv_ok < -1e-12))
     if is_cyclic:
@@ -618,6 +646,8 @@ def _collapse_cyclic_jv(v_ok: np.ndarray, j_ok: np.ndarray) -> tuple[np.ndarray,
 def _find_q4_mpp(
     v_ord: np.ndarray, j_ord: np.ndarray, j_0: float, v_oc_v: float
 ) -> tuple[float, float, float]:
+    import numpy as np  # noqa: PLC0415
+
     inside = (v_ord > 1e-12) & (v_ord < v_oc_v - 1e-12)
     v_q4 = np.concatenate(([0.0], v_ord[inside], [v_oc_v]))
     j_q4 = np.concatenate(([j_0], j_ord[inside], [0.0]))
@@ -659,6 +689,8 @@ def extract_opv_parameters(
     power_tol: float = 1e-9,
 ) -> dict[str, Any]:
     """Extract OPV metrics (Jsc, Voc, Vmp, Jmp, Pmax, FF, PCE, Rs, Rsh) in 4th-quadrant convention."""
+    import numpy as np  # noqa: PLC0415
+
     irr_mw_cm2 = convert_irradiance_to_mw_cm2(irradiance, irradiance_unit)
     v_arr = np.asarray(v, dtype=float)
     y_arr = np.asarray(current_or_j, dtype=float)

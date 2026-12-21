@@ -68,6 +68,40 @@
       ],
       "additionalProperties": false
     },
+    "plot_style": {
+      "type": "object",
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["origin_publication", "presentation", "compact_paper"]
+        },
+        "palette": {
+          "type": "string",
+          "enum": ["okabe_ito", "paul_tol", "classic_lab"]
+        },
+        "dpi": {
+          "type": "integer",
+          "minimum": 150,
+          "maximum": 1200
+        },
+        "format": {
+          "type": "string",
+          "enum": ["PNG", "SVG", "PDF"]
+        },
+        "grid": { "type": "boolean" },
+        "ticks_in": { "type": "boolean" },
+        "minor_ticks": { "type": "boolean" },
+        "box_frame": { "type": "boolean" },
+        "font_family": { "type": "string", "minLength": 1 },
+        "font_size": { "type": "number", "minimum": 6, "maximum": 36 },
+        "line_width": { "type": "number", "minimum": 0.4, "maximum": 6.0 },
+        "marker_size": { "type": "number", "minimum": 1.0, "maximum": 16.0 },
+        "spine_width": { "type": "number", "minimum": 0.4, "maximum": 4.0 },
+        "figure_width_in": { "type": "number", "minimum": 2.0, "maximum": 24.0 },
+        "figure_height_in": { "type": "number", "minimum": 2.0, "maximum": 24.0 }
+      },
+      "additionalProperties": false
+    },
     "kth_project": {
       "type": "object",
       "properties": {
@@ -94,6 +128,9 @@
         },
         "workspace_state": {
           "type": "object"
+        },
+        "plot_style": {
+          "$ref": "#/$defs/plot_style"
         },
         "created_at": {
           "type": "string",

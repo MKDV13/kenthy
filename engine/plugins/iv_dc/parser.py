@@ -13,12 +13,14 @@ import math
 import re
 import unicodedata
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-import pandas as pd
+if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
 
 logger = logging.getLogger("kenthy.plugins.iv_dc.parser")
 
@@ -213,7 +215,29 @@ def _split_stem_and_ext(filename: str) -> tuple[str, str]:
     return clean, ""
 
 
+def _is_bool_like(val: Any) -> bool:
+    if isinstance(val, bool):
+        return True
+    cls = type(val)
+    return cls.__module__ == "numpy" and cls.__name__ == "bool_"
+
+
+def _is_numpy_float(val: Any) -> bool:
+    cls = type(val)
+    return cls.__module__ == "numpy" and "float" in cls.__name__.lower()
+
+
+def _is_numpy_number(val: Any) -> bool:
+    cls = type(val)
+    if cls.__module__ != "numpy":
+        return False
+    name = cls.__name__.lower()
+    return any(tok in name for tok in ("int", "float", "uint"))
+
+
 def _normalize_signed_zeros(arr: np.ndarray) -> np.ndarray:
+    import numpy as np  # noqa: PLC0415
+
     out = np.asarray(arr, dtype=float).copy()
     out[out == 0.0] = 0.0
     return out
@@ -225,15 +249,15 @@ def _clean_token(val: Any) -> str:
 
 
 def _is_overflow_token(val: Any) -> bool:
-    if val is None or isinstance(val, (bool, np.bool_)):
+    if val is None or _is_bool_like(val):
         return False
     return _clean_token(val).lower() in _OVERFLOW_TOKENS
 
 
 def _is_explicit_non_finite(val: Any) -> bool:
-    if val is None or isinstance(val, (bool, np.bool_)):
+    if val is None or _is_bool_like(val):
         return False
-    if isinstance(val, (float, np.floating)):
+    if isinstance(val, float) or _is_numpy_float(val):
         return math.isinf(float(val))
     return _clean_token(val).lower() in _NON_FINITE_TOKENS
 
@@ -291,9 +315,9 @@ def _finite_float_or_nan(text: str) -> float:
 
 def parse_float_token(val: Any, decimal: str = "auto") -> float:
     """Parse a scientific numeric token supporting `.`/`,` decimals and Fortran `D` exponents."""
-    if val is None or isinstance(val, (bool, np.bool_)):
+    if val is None or _is_bool_like(val):
         return math.nan
-    if isinstance(val, (int, float, np.number)):
+    if isinstance(val, (int, float)) or _is_numpy_number(val):
         fval = float(val)
         return fval if math.isfinite(fval) else math.nan
 
@@ -341,6 +365,9 @@ def parse_float_token(val: Any, decimal: str = "auto") -> float:
 
 
 def _convert_series_float(series: pd.Series, decimal: str = "auto") -> pd.Series:
+    import numpy as np  # noqa: PLC0415
+    import pandas as pd  # noqa: PLC0415
+
     if pd.api.types.is_bool_dtype(series):
         return pd.Series(np.nan, index=series.index, name=series.name, dtype=float)
     if pd.api.types.is_numeric_dtype(series):
@@ -351,6 +378,9 @@ def _convert_series_float(series: pd.Series, decimal: str = "auto") -> pd.Series
 
 
 def _normalize_numeric_columns(df_raw: pd.DataFrame, decimal: str) -> tuple[pd.DataFrame, list[str]]:
+    import numpy as np  # noqa: PLC0415
+    import pandas as pd  # noqa: PLC0415
+
     df_out = pd.DataFrame(index=df_raw.index)
     numeric_cols: list[str] = []
     for col in df_raw.columns:
@@ -597,7 +627,9 @@ def detect_dialect_and_block(
 
             if valid_rows == 0 or not col_counts:
                 continue
-            col_modal = int(pd.Series(col_counts).mode().iloc[0])
+            counts = Counter(col_counts)
+            max_freq = max(counts.values())
+            col_modal = min(col for col, freq in counts.items() if freq == max_freq)
             validity = valid_rows / max(1, tested_rows)
             consistency = sum(1 for c in col_counts if c == col_modal) / len(col_counts)
             score = (
@@ -742,6 +774,8 @@ def detect_header_unit_factor(column_name: str, quantity: str) -> tuple[float, s
 
 def classify_sweep(v: np.ndarray, *, tol_dv: float = 1e-12) -> dict[str, Any]:
     """Classify each sample as forward (+1, ΔV > 0) or reverse (-1, ΔV < 0)."""
+    import numpy as np  # noqa: PLC0415
+
     v_arr = np.asarray(v, dtype=float)
     if v_arr.ndim != 1 or len(v_arr) < 2:
         raise ValueError("São necessários ao menos 2 pontos de tensão para classificar a varredura.")
@@ -781,6 +815,8 @@ def detect_saturation(
     tol_dv: float = 1e-9,
 ) -> dict[str, Any]:
     """Detect current compliance/saturation plateaus (SMU-agnostic)."""
+    import numpy as np  # noqa: PLC0415
+
     v_arr = np.asarray(v, dtype=float)
     i_arr = np.asarray(i, dtype=float)
     finite = np.isfinite(v_arr) & np.isfinite(i_arr)
@@ -910,6 +946,8 @@ def _try_parse_labworks(content: bytes, options: ParseOptions) -> ParsedTable | 
     if len(valid_rows) < 2:
         return None
 
+    import pandas as pd  # noqa: PLC0415
+
     df_raw = pd.DataFrame(valid_rows, columns=cols)
     df_num, numeric_cols = _normalize_numeric_columns(df_raw, dec)
     df_num = df_num.dropna(how="all").reset_index(drop=True)
@@ -968,6 +1006,8 @@ def _extract_xls_sheet_table(sheet: Any) -> tuple[pd.DataFrame, int] | None:
     else:
         cols = [f"Col_{c + 1}" for c in range(sheet.ncols)]
         data_rows = rows[first_data:]
+
+    import pandas as pd  # noqa: PLC0415
 
     trimmed_rows = [
         (r[: len(cols)] + [""] * max(0, len(cols) - len(r))) for r in data_rows
@@ -1038,6 +1078,8 @@ def _parse_xls_keithley(content: bytes, filename: str, options: ParseOptions) ->
 
 
 def _try_mixed_table(content: bytes, options: ParseOptions) -> ParsedTable | None:
+    import pandas as pd  # noqa: PLC0415
+
     text, enc = decode_bytes_safe(content, options.encoding)
     lines = text.splitlines()
     if 0 < options.skip_extra < len(lines):
@@ -1105,6 +1147,8 @@ def _try_mixed_table(content: bytes, options: ParseOptions) -> ParsedTable | Non
 
 
 def _parse_text_table(content: bytes, options: ParseOptions) -> ParsedTable | None:
+    import pandas as pd  # noqa: PLC0415
+
     text, enc = decode_bytes_safe(content, options.encoding)
     lines = text.splitlines()
     proc_lines = lines[options.skip_extra :] if options.skip_extra > 0 else lines
@@ -1278,6 +1322,9 @@ def parse_iv_bytes(
     else:
         factor_i, unit_i_src = 1.0, "A"
         is_j_input, j_unit = detect_current_density_header(col_i)
+
+    import numpy as np  # noqa: PLC0415
+    import pandas as pd  # noqa: PLC0415
 
     v_raw = pd.to_numeric(table.df[col_v], errors="coerce").to_numpy(dtype=float) * factor_v
     i_raw = pd.to_numeric(table.df[col_i], errors="coerce").to_numpy(dtype=float) * factor_i

@@ -437,34 +437,82 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
             </div>
 
             {config.analysisMode === "opv" ? (
-              <table className="iv-table mono">
+              <table className="iv-table iv-table-opv mono">
                 <thead>
                   <tr>
                     <th>Série</th>
-                    <th>Condição</th>
-                    <th>Jsc (mA/cm²)</th>
-                    <th>Voc (V)</th>
-                    <th>Vmp (V)</th>
-                    <th>Jmp (mA/cm²)</th>
-                    <th>Pmax (mW/cm²)</th>
-                    <th>FF (%)</th>
-                    <th>PCE (%)</th>
-                    <th>Rs (Ω·cm²)</th>
-                    <th>Rsh (Ω·cm²)</th>
+                    <th>
+                      Jsc
+                      <span className="iv-th-unit">mA/cm²</span>
+                    </th>
+                    <th>
+                      Voc
+                      <span className="iv-th-unit">V</span>
+                    </th>
+                    <th>
+                      Vmp
+                      <span className="iv-th-unit">V</span>
+                    </th>
+                    <th>
+                      Jmp
+                      <span className="iv-th-unit">mA/cm²</span>
+                    </th>
+                    <th>
+                      Pmax
+                      <span className="iv-th-unit">mW/cm²</span>
+                    </th>
+                    <th>
+                      FF
+                      <span className="iv-th-unit">%</span>
+                    </th>
+                    <th>
+                      PCE
+                      <span className="iv-th-unit">%</span>
+                    </th>
+                    <th>
+                      Rs
+                      <span className="iv-th-unit">Ω·cm²</span>
+                    </th>
+                    <th>
+                      Rsh
+                      <span className="iv-th-unit">Ω·cm²</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {datasets.map((ds) => {
                     const pv = opvResults[ds.id];
                     const m = pv?.metrics;
+                    const condLabel = pv?.valid_pv
+                      ? "PV"
+                      : pv?.condition.toLowerCase().includes("escuro")
+                        ? "Escuro"
+                        : pv
+                          ? "Parcial"
+                          : "—";
+                    const condClass = pv?.valid_pv
+                      ? "pv"
+                      : pv?.condition.toLowerCase().includes("escuro")
+                        ? "dark"
+                        : "partial";
                     return (
                       <tr
                         key={ds.id}
                         className={ds.id === activeDs?.id ? "active-row" : ""}
                         onClick={() => updateProject((draft) => patchIvConfig(draft, { activeDatasetId: ds.id }))}
                       >
-                        <td style={{ fontWeight: 600 }}>{ds.name}</td>
-                        <td>{pv?.condition ?? "—"}</td>
+                        <td>
+                          <div className="iv-series-cell">
+                            <span className="iv-series-name" title={ds.name}>
+                              {ds.name}
+                            </span>
+                            {pv && (
+                              <span className={`iv-cond-badge ${condClass}`} title={pv.condition}>
+                                {condLabel}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td>{formatFixed(m?.j_sc_ma_cm2, 2)}</td>
                         <td>{formatFixed(m?.v_oc_v, 3)}</td>
                         <td>{formatFixed(m?.v_mp_v, 3)}</td>
@@ -486,7 +534,7 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
                 <thead>
                   <tr>
                     <th>Série</th>
-                    <th>Ramo</th>
+                    <th className="col-left">Ramo</th>
                     <th>R</th>
                     <th>G (S)</th>
                     <th>R²</th>
@@ -509,7 +557,7 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
                         onClick={() => updateProject((draft) => patchIvConfig(draft, { activeDatasetId: ds.id }))}
                       >
                         <td style={{ fontWeight: 600 }}>{ds.name}</td>
-                        <td>{config.branch === "all" ? "Ida+Volta" : config.branch === "forward" ? "Ida" : "Volta"}</td>
+                        <td className="col-left">{config.branch === "all" ? "Ida+Volta" : config.branch === "forward" ? "Ida" : "Volta"}</td>
                         <td>{formatOhms(o?.r_ohms)}</td>
                         <td>{formatSci(o?.conductance_s, 3)}</td>
                         <td>{formatFixed(o?.r2, 5)}</td>

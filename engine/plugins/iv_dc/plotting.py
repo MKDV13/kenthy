@@ -1,5 +1,7 @@
 """OriginPro-style publication figure renderer for DC I×V and OPV curves.
 
+All heavy scientific imports (``matplotlib``, ``numpy``, and ``analysis``)
+are loaded lazily inside rendering functions so sidecar startup stays fast.
 Always uses the headless ``Agg`` backend and strictly closes every figure in
 ``try ... finally: plt.close(fig)`` so Matplotlib state never leaks.
 """
@@ -9,26 +11,14 @@ from __future__ import annotations
 import base64
 import io
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import matplotlib
+from engine.core.style import apply_origin_style, get_palette_colors, normalize_plot_style
 
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt  # noqa: E402
-import matplotlib.ticker as ticker  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib.axes import Axes  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402
-from matplotlib.patches import Rectangle  # noqa: E402
-
-from engine.plugins.iv_dc.analysis import (  # noqa: E402
-    analyze_hysteresis,
-    compute_differential_conductance,
-    extract_opv_parameters,
-    fit_ohmic_regime,
-    prepare_semilog,
-)
+if TYPE_CHECKING:
+    import numpy as np
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 SUPPORTED_MODES = frozenset(
     {"linear", "semilog", "didv", "hysteresis", "opv_jv", "opv_power", "opv_combined"}
@@ -36,85 +26,17 @@ SUPPORTED_MODES = frozenset(
 SUPPORTED_FORMATS = {"PNG": "image/png", "SVG": "image/svg+xml", "PDF": "application/pdf"}
 VOLTAGE_SCALES = {"V": 1.0, "mV": 1e3}
 CURRENT_SCALES = {"A": 1.0, "mA": 1e3, "µA": 1e6, "uA": 1e6, "nA": 1e9}
-DEFAULT_PALETTE = (
-    "#0072B2",
-    "#D55E00",
-    "#009E73",
-    "#CC79A7",
-    "#E69F00",
-    "#56B4E9",
-    "#333333",
-)
 MARKERS = ("o", "s", "^", "D", "v", "P", "X")
 
 
-def _apply_origin_style(
-    ax: Axes,
-    *,
-    xlabel: str,
-    ylabel: str,
-    title: str | None = None,
-    log_y: bool = False,
-    grid: bool = False,
-    legend_loc: str = "best",
-    font_size: int = 11,
-) -> None:
-    plt.rcParams["font.family"] = "sans-serif"
-    plt.rcParams["mathtext.fontset"] = "dejavusans"
-    spine_lw = 1.1
+def _load_matplotlib() -> tuple[Any, Any]:
+    import matplotlib  # noqa: PLC0415
 
-    for spine in ax.spines.values():
-        spine.set_linewidth(spine_lw)
-        spine.set_color("#111111")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from matplotlib.patches import Rectangle  # noqa: PLC0415
 
-    ax.tick_params(
-        which="both",
-        direction="in",
-        top=True,
-        right=True,
-        labelsize=max(8, font_size - 1),
-        colors="#111111",
-    )
-    ax.tick_params(which="major", length=5.5, width=spine_lw)
-    ax.tick_params(which="minor", length=3.0, width=0.8)
-    ax.xaxis.set_minor_locator(ticker.AutoMinorLocator(2))
-    if not log_y:
-        ax.yaxis.set_minor_locator(ticker.AutoMinorLocator(2))
-
-    if grid:
-        ax.grid(True, which="major", linestyle="--", linewidth=0.55, alpha=0.4, color="#888888")
-    else:
-        ax.grid(False)
-
-    ax.set_xlabel(xlabel, fontsize=font_size, labelpad=6, color="#111111")
-    ax.set_ylabel(ylabel, fontsize=font_size, labelpad=6, color="#111111")
-    if title:
-        ax.set_title(title, fontsize=font_size + 1, pad=8, color="#111111")
-
-    handles, labels = ax.get_legend_handles_labels()
-    if handles and legend_loc != "none":
-        if legend_loc == "outside_right":
-            ax.legend(
-                handles,
-                labels,
-                loc="center left",
-                bbox_to_anchor=(1.02, 0.5),
-                frameon=True,
-                fancybox=False,
-                edgecolor="#111111",
-                fontsize=max(8, font_size - 1),
-            )
-        else:
-            ax.legend(
-                handles,
-                labels,
-                loc=legend_loc,
-                frameon=True,
-                fancybox=False,
-                edgecolor="#cccccc",
-                framealpha=0.92,
-                fontsize=max(8, font_size - 1),
-            )
+    return plt, Rectangle
 
 
 def _scale_current_label(current_unit: str, area_cm2: float | None) -> tuple[float, str]:
@@ -126,6 +48,8 @@ def _scale_current_label(current_unit: str, area_cm2: float | None) -> tuple[flo
 
 
 def _extract_xy(series_item: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    import numpy as np  # noqa: PLC0415
+
     v = np.asarray(series_item["voltage"], dtype=float)
     i = np.asarray(series_item["current"], dtype=float)
     n = len(v)
@@ -136,19 +60,31 @@ def _extract_xy(series_item: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np
     return v, i, mask, sign
 
 
-def _render_linear(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, Any]) -> tuple[str, str]:
+def _render_linear(
+    ax: Axes,
+    series_list: list[dict[str, Any]],
+    opts: dict[str, Any],
+    style: dict[str, Any],
+    palette: list[str],
+) -> tuple[str, str]:
+    import numpy as np  # noqa: PLC0415
+
+    from engine.plugins.iv_dc.analysis import fit_ohmic_regime  # noqa: PLC0415
+
     v_unit = str(opts.get("voltage_unit", "V"))
     v_scale = VOLTAGE_SCALES.get(v_unit, 1.0)
     i_unit = str(opts.get("current_unit", "mA"))
     area = float(opts["area_cm2"]) if opts.get("use_density") and opts.get("area_cm2") else None
     y_scale, y_unit = _scale_current_label(i_unit, area)
+    lw = float(style["line_width"])
+    ms = float(style["marker_size"])
 
     ax.axhline(0.0, color="#222222", linewidth=0.8, zorder=1)
     ax.axvline(0.0, color="#222222", linewidth=0.8, zorder=1)
 
     for idx, item in enumerate(series_list):
         v, i, mask, sign = _extract_xy(item)
-        color = str(item.get("color") or DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)])
+        color = str(item.get("color") or palette[idx % len(palette)])
         marker = MARKERS[idx % len(MARKERS)]
         label = str(item.get("label") or f"Série {idx + 1}")
         active = ~mask
@@ -158,8 +94,8 @@ def _render_linear(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, 
             linestyle="-",
             marker=marker,
             color=color,
-            linewidth=1.4,
-            markersize=3.8,
+            linewidth=lw,
+            markersize=ms,
             label=label,
             zorder=3 + idx,
         )
@@ -168,7 +104,7 @@ def _render_linear(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, 
                 v[mask] * v_scale,
                 i[mask] * y_scale,
                 marker="x",
-                s=34,
+                s=max(20.0, ms * 9.0),
                 color="#D62728",
                 linewidths=1.3,
                 label=f"{label} (mascarados)" if idx == 0 else None,
@@ -194,7 +130,7 @@ def _render_linear(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, 
                 fi,
                 linestyle="--",
                 color="#111111" if len(series_list) == 1 else color,
-                linewidth=1.6,
+                linewidth=lw * 1.08,
                 label=f"Ajuste ({r_txt}, R²={r2_txt})",
                 zorder=5 + idx,
             )
@@ -203,12 +139,24 @@ def _render_linear(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, 
     return f"Tensão, V ({v_unit})", f"{y_prefix} ({y_unit})"
 
 
-def _render_semilog(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, Any]) -> tuple[str, str]:
+def _render_semilog(
+    ax: Axes,
+    series_list: list[dict[str, Any]],
+    opts: dict[str, Any],
+    style: dict[str, Any],
+    palette: list[str],
+) -> tuple[str, str]:
+    import numpy as np  # noqa: PLC0415
+
+    from engine.plugins.iv_dc.analysis import prepare_semilog  # noqa: PLC0415
+
     v_unit = str(opts.get("voltage_unit", "V"))
     v_scale = VOLTAGE_SCALES.get(v_unit, 1.0)
     i_unit = str(opts.get("current_unit", "A"))
     area = float(opts["area_cm2"]) if opts.get("use_density") and opts.get("area_cm2") else None
     y_scale, y_unit = _scale_current_label(i_unit, area)
+    lw = float(style["line_width"])
+    ms = max(1.8, float(style["marker_size"]) * 0.9)
 
     ax.set_yscale("log")
     for idx, item in enumerate(series_list):
@@ -216,7 +164,7 @@ def _render_semilog(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str,
         semi = prepare_semilog(v, i, outlier_mask=mask)
         if not semi["voltage_v"]:
             continue
-        color = str(item.get("color") or DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)])
+        color = str(item.get("color") or palette[idx % len(palette)])
         marker = MARKERS[idx % len(MARKERS)]
         ax.plot(
             np.asarray(semi["voltage_v"], dtype=float) * v_scale,
@@ -224,8 +172,8 @@ def _render_semilog(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str,
             linestyle="-",
             marker=marker,
             color=color,
-            linewidth=1.4,
-            markersize=3.4,
+            linewidth=lw,
+            markersize=ms,
             label=str(item.get("label") or f"Série {idx + 1}"),
         )
 
@@ -238,10 +186,23 @@ def _render_semilog(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str,
     return f"Tensão, V ({v_unit})", f"{y_prefix} ({y_unit})"
 
 
-def _render_didv(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, Any]) -> tuple[str, str]:
+def _render_didv(
+    ax: Axes,
+    series_list: list[dict[str, Any]],
+    opts: dict[str, Any],
+    style: dict[str, Any],
+    palette: list[str],
+) -> tuple[str, str]:
+    import numpy as np  # noqa: PLC0415
+
+    from engine.plugins.iv_dc.analysis import compute_differential_conductance  # noqa: PLC0415
+
     v_unit = str(opts.get("voltage_unit", "V"))
     v_scale = VOLTAGE_SCALES.get(v_unit, 1.0)
     smooth_win = int(opts.get("didv_smooth_window", 0))
+    lw = float(style["line_width"])
+    ms = max(1.8, float(style["marker_size"]) * 0.85)
+
     ax.axhline(0.0, color="#666666", linestyle="--", linewidth=0.8)
     ax.axvline(0.0, color="#666666", linestyle=":", linewidth=0.8)
 
@@ -253,26 +214,40 @@ def _render_didv(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, An
         )
         v_vals = np.asarray(res["voltage_v"], dtype=float) * v_scale
         fin = np.isfinite(v_vals) & np.isfinite(g_vals)
-        color = str(item.get("color") or DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)])
+        color = str(item.get("color") or palette[idx % len(palette)])
         ax.plot(
             v_vals[fin],
             g_vals[fin],
             linestyle="-",
             marker=MARKERS[idx % len(MARKERS)],
             color=color,
-            linewidth=1.4,
-            markersize=3.2,
+            linewidth=lw,
+            markersize=ms,
             label=str(item.get("label") or f"Série {idx + 1}"),
         )
     return f"Tensão, V ({v_unit})", "Condutância Diferencial, dI/dV (S)"
 
 
-def _render_hysteresis(ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, Any]) -> tuple[str, str]:
+def _render_hysteresis(
+    ax: Axes,
+    series_list: list[dict[str, Any]],
+    opts: dict[str, Any],
+    style: dict[str, Any],
+    palette: list[str],
+) -> tuple[str, str]:
+    import numpy as np  # noqa: PLC0415
+
+    from engine.plugins.iv_dc.analysis import analyze_hysteresis  # noqa: PLC0415
+
     v_unit = str(opts.get("voltage_unit", "V"))
     v_scale = VOLTAGE_SCALES.get(v_unit, 1.0)
     i_unit = str(opts.get("current_unit", "mA"))
     area = float(opts["area_cm2"]) if opts.get("use_density") and opts.get("area_cm2") else None
     y_scale, y_unit = _scale_current_label(i_unit, area)
+    lw = float(style["line_width"])
+    c_fwd = palette[0]
+    c_rev = palette[1 % len(palette)]
+    c_fill = palette[2 % len(palette)]
 
     ax.axhline(0.0, color="#222222", linewidth=0.8)
     ax.axvline(0.0, color="#222222", linewidth=0.8)
@@ -284,19 +259,30 @@ def _render_hysteresis(ax: Axes, series_list: list[dict[str, Any]], opts: dict[s
         vg = np.asarray(hist["v_grid_v"], dtype=float) * v_scale
         fwd = np.asarray(hist["i_forward_a"], dtype=float) * y_scale
         rev = np.asarray(hist["i_reverse_a"], dtype=float) * y_scale
-        ax.plot(vg, fwd, color="#0072B2", linewidth=1.6, label="Ida (ΔV > 0)")
-        ax.plot(vg, rev, color="#D55E00", linestyle="--", linewidth=1.6, label="Volta (ΔV < 0)")
-        ax.fill_between(vg, fwd, rev, color="#009E73", alpha=0.18, label="Área de Histerese")
+        ax.plot(vg, fwd, color=c_fwd, linewidth=lw * 1.05, label="Ida (ΔV > 0)")
+        ax.plot(vg, rev, color=c_rev, linestyle="--", linewidth=lw * 1.05, label="Volta (ΔV < 0)")
+        ax.fill_between(vg, fwd, rev, color=c_fill, alpha=0.18, label="Área de Histerese")
     else:
-        ax.plot(v[~mask] * v_scale, i[~mask] * y_scale, color="#0072B2", label="Curva (sem ciclo)")
+        ax.plot(v[~mask] * v_scale, i[~mask] * y_scale, color=c_fwd, linewidth=lw, label="Curva (sem ciclo)")
 
     y_prefix = "Densidade de Corrente, J" if area is not None else "Corrente, I"
     return f"Tensão, V ({v_unit})", f"{y_prefix} ({y_unit})"
 
 
 def _render_opv(
-    ax: Axes, series_list: list[dict[str, Any]], opts: dict[str, Any], *, power_only: bool
+    ax: Axes,
+    series_list: list[dict[str, Any]],
+    opts: dict[str, Any],
+    style: dict[str, Any],
+    palette: list[str],
+    rectangle_cls: Any,
+    *,
+    power_only: bool,
 ) -> tuple[str, str]:
+    import numpy as np  # noqa: PLC0415
+
+    from engine.plugins.iv_dc.analysis import extract_opv_parameters  # noqa: PLC0415
+
     v_unit = str(opts.get("voltage_unit", "V"))
     v_scale = VOLTAGE_SCALES.get(v_unit, 1.0)
     area_cm2 = float(opts.get("area_cm2", 0.1))
@@ -304,6 +290,8 @@ def _render_opv(
     invert = bool(opts.get("invert_current", False))
     input_is_j = bool(opts.get("input_is_j", False))
     input_j_unit = str(opts.get("input_j_unit", "mA/cm²"))
+    lw = float(style["line_width"])
+    ms = max(1.8, float(style["marker_size"]) * 0.85)
 
     if not power_only:
         ax.axhline(0.0, color="#222222", linewidth=0.8)
@@ -322,20 +310,20 @@ def _render_opv(
             input_j_unit=str(item.get("input_j_unit", input_j_unit)),
             invert_current=invert,
         )
-        color = str(item.get("color") or DEFAULT_PALETTE[idx % len(DEFAULT_PALETTE)])
+        color = str(item.get("color") or palette[idx % len(palette)])
         label = str(item.get("label") or f"Célula {idx + 1}")
         if power_only:
             if not pv["valid_pv"]:
                 continue
             xq = np.asarray(pv["curves"]["q4_voltage_v"], dtype=float) * v_scale
             pq = np.asarray(pv["curves"]["q4_power_mw_cm2"], dtype=float)
-            ax.plot(xq, pq, color=color, linewidth=1.6, label=f"{label} (P)")
+            ax.plot(xq, pq, color=color, linewidth=lw * 1.05, label=f"{label} (P)")
             if pv["metrics"]["v_mp_v"] is not None and pv["metrics"]["p_max_mw_cm2"] is not None:
                 ax.plot(
                     [pv["metrics"]["v_mp_v"] * v_scale],
                     [pv["metrics"]["p_max_mw_cm2"]],
                     marker="*",
-                    markersize=10,
+                    markersize=max(7.0, ms * 3.0),
                     color=color,
                     markeredgecolor="#111111",
                     linestyle="None",
@@ -348,9 +336,9 @@ def _render_opv(
                 jv,
                 linestyle="-" if pv["valid_pv"] else "--",
                 marker=MARKERS[idx % len(MARKERS)],
-                markersize=3.2,
+                markersize=ms,
                 color=color,
-                linewidth=1.5,
+                linewidth=lw,
                 label=label,
             )
             if pv["valid_pv"] and pv["metrics"]["v_mp_v"] is not None and pv["metrics"]["j_mp_signed_ma_cm2"] is not None:
@@ -358,14 +346,14 @@ def _render_opv(
                 j_mpp = pv["metrics"]["j_mp_signed_ma_cm2"]
                 if len(series_list) == 1:
                     ax.add_patch(
-                        Rectangle((0.0, j_mpp), v_mpp, abs(j_mpp), facecolor=color, alpha=0.12, edgecolor="none")
+                        rectangle_cls((0.0, j_mpp), v_mpp, abs(j_mpp), facecolor=color, alpha=0.12, edgecolor="none")
                     )
                 ax.plot([0.0, v_mpp, v_mpp], [j_mpp, j_mpp, 0.0], linestyle=":", color=color, linewidth=1.0)
                 ax.plot(
                     [v_mpp],
                     [j_mpp],
                     marker="*",
-                    markersize=10,
+                    markersize=max(7.0, ms * 3.0),
                     color=color,
                     markeredgecolor="#111111",
                     linestyle="None",
@@ -380,9 +368,10 @@ def render_iv_figure(
     series_list: list[dict[str, Any]],
     *,
     mode: str = "linear",
-    fmt: str = "PNG",
-    dpi: int = 300,
+    fmt: str | None = None,
+    dpi: int | None = None,
     options: dict[str, Any] | None = None,
+    plot_style: dict[str, Any] | None = None,
     output_path: str | Path | None = None,
     return_base64: bool = False,
 ) -> dict[str, Any]:
@@ -392,46 +381,75 @@ def render_iv_figure(
     mode_norm = str(mode).strip().lower()
     if mode_norm not in SUPPORTED_MODES:
         raise ValueError(f"Modo de figura inválido: '{mode}'. Suportados: {sorted(SUPPORTED_MODES)}.")
-    fmt_upper = str(fmt).strip().upper()
-    if fmt_upper not in SUPPORTED_FORMATS:
-        raise ValueError(f"Formato inválido: '{fmt}'. Suportados: {sorted(SUPPORTED_FORMATS)}.")
-    dpi_val = max(150, min(1200, int(dpi)))
+
     opts = dict(options or {})
+    merged_style: dict[str, Any] = dict(plot_style) if isinstance(plot_style, dict) else {}
+    if plot_style is None and "grid" in opts:
+        merged_style["grid"] = bool(opts["grid"])
+    if fmt is not None:
+        merged_style["format"] = fmt
+    if dpi is not None:
+        merged_style["dpi"] = dpi
+
+    style = normalize_plot_style(merged_style)
+    fmt_upper = str(style["format"]).strip().upper()
+    if fmt_upper not in SUPPORTED_FORMATS:
+        raise ValueError(f"Formato inválido: '{fmt_upper}'. Suportados: {sorted(SUPPORTED_FORMATS)}.")
+    dpi_val = int(style["dpi"])
+    palette = get_palette_colors(style)
+    fig_w = float(style["figure_width_in"])
+    fig_h = float(style["figure_height_in"])
     legend_loc = str(opts.get("legend_loc", "best"))
-    show_grid = bool(opts.get("grid", False))
     title = str(opts["title"]) if opts.get("title") else None
 
+    plt, rectangle_cls = _load_matplotlib()
     fig: Figure | None = None
     try:
         if mode_norm == "opv_combined":
             fig, (ax_jv, ax_p) = plt.subplots(
-                2, 1, figsize=(7.2, 6.8), dpi=dpi_val, sharex=True, gridspec_kw={"height_ratios": [1.3, 1.0]}
+                2,
+                1,
+                figsize=(fig_w, round(fig_h * 1.36, 2)),
+                dpi=dpi_val,
+                sharex=True,
+                gridspec_kw={"height_ratios": [1.3, 1.0]},
             )
-            xl, yl_jv = _render_opv(ax_jv, series_list, opts, power_only=False)
-            _, yl_p = _render_opv(ax_p, series_list, opts, power_only=True)
-            _apply_origin_style(ax_jv, xlabel="", ylabel=yl_jv, title=title, grid=show_grid, legend_loc=legend_loc)
-            _apply_origin_style(ax_p, xlabel=xl, ylabel=yl_p, grid=show_grid, legend_loc="none")
+            xl, yl_jv = _render_opv(
+                ax_jv, series_list, opts, style, palette, rectangle_cls, power_only=False
+            )
+            _, yl_p = _render_opv(
+                ax_p, series_list, opts, style, palette, rectangle_cls, power_only=True
+            )
+            apply_origin_style(
+                fig, ax_jv, style, xlabel="", ylabel=yl_jv, title=title, legend_loc=legend_loc
+            )
+            apply_origin_style(fig, ax_p, style, xlabel=xl, ylabel=yl_p, legend_loc="none")
         else:
-            fig, ax = plt.subplots(figsize=(7.2, 5.0), dpi=dpi_val)
+            fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi_val)
             if mode_norm == "linear":
-                xl, yl = _render_linear(ax, series_list, opts)
+                xl, yl = _render_linear(ax, series_list, opts, style, palette)
             elif mode_norm == "semilog":
-                xl, yl = _render_semilog(ax, series_list, opts)
+                xl, yl = _render_semilog(ax, series_list, opts, style, palette)
             elif mode_norm == "didv":
-                xl, yl = _render_didv(ax, series_list, opts)
+                xl, yl = _render_didv(ax, series_list, opts, style, palette)
             elif mode_norm == "hysteresis":
-                xl, yl = _render_hysteresis(ax, series_list, opts)
+                xl, yl = _render_hysteresis(ax, series_list, opts, style, palette)
             elif mode_norm == "opv_jv":
-                xl, yl = _render_opv(ax, series_list, opts, power_only=False)
+                xl, yl = _render_opv(
+                    ax, series_list, opts, style, palette, rectangle_cls, power_only=False
+                )
             else:
-                xl, yl = _render_opv(ax, series_list, opts, power_only=True)
-            _apply_origin_style(
+                xl, yl = _render_opv(
+                    ax, series_list, opts, style, palette, rectangle_cls, power_only=True
+                )
+            apply_origin_style(
+                fig,
                 ax,
+                style,
                 xlabel=xl,
                 ylabel=yl,
                 title=title,
                 log_y=(mode_norm == "semilog"),
-                grid=show_grid,
                 legend_loc=legend_loc,
             )
 
@@ -463,6 +481,7 @@ def render_iv_figure(
         "dpi": dpi_val,
         "byte_size": len(raw_bytes),
         "output_path": saved_path,
+        "plot_style": style,
     }
     if return_base64 or saved_path is None:
         payload["image_base64"] = base64.b64encode(raw_bytes).decode("ascii")

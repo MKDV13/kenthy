@@ -58,7 +58,12 @@ export function Topbar() {
           <FilePlus2 size={14} />
           <span>Novo</span>
         </button>
-        <button className="btn" type="button" onClick={() => void openProject()} title="Abrir .kth">
+        <button
+          className="btn"
+          type="button"
+          onClick={() => void openProject()}
+          title="Abrir projeto .kth (Ctrl+O)"
+        >
           <FolderOpen size={14} />
           <span>Abrir</span>
         </button>
@@ -89,7 +94,7 @@ export function Topbar() {
           type="button"
           onClick={redo}
           disabled={futureLen === 0}
-          title="Refazer (Ctrl+Y)"
+          title="Refazer (Ctrl+Y / Ctrl+Shift+Z)"
           aria-label="Refazer"
         >
           <Redo2 size={14} />

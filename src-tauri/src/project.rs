@@ -55,6 +55,8 @@ pub struct KthProject {
     pub active_plugin: Option<String>,
     pub datasets: Vec<ScientificDataset>,
     pub workspace_state: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_style: Option<Value>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -76,6 +78,13 @@ pub fn validate_project(project: &KthProject) -> Result<(), ProjectError> {
         return Err(ProjectError::Validation(
             "workspace_state must be a JSON object".into(),
         ));
+    }
+    if let Some(style) = &project.plot_style {
+        if !style.is_object() {
+            return Err(ProjectError::Validation(
+                "plot_style must be a JSON object".into(),
+            ));
+        }
     }
 
     for dataset in &project.datasets {
@@ -235,6 +244,7 @@ mod tests {
                 created_at: "2026-12-21T15:00:00Z".to_string(),
             }],
             workspace_state: json!({ "theme": "dark" }),
+            plot_style: None,
             created_at: "2026-12-21T15:00:00Z".to_string(),
             updated_at: "2026-12-21T15:05:00Z".to_string(),
         }
@@ -275,5 +285,39 @@ mod tests {
         fs::write(&path, b"not a zip archive").expect("write junk");
 
         assert!(load_kth_file(&path).is_err());
+    }
+
+    #[test]
+    fn round_trips_plot_style_and_keeps_phase1_compat() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("styled.kth");
+
+        let mut styled = sample_project("Styled Project");
+        styled.plot_style = Some(json!({
+            "preset": "compact_paper",
+            "palette": "paul_tol",
+            "dpi": 600,
+            "format": "SVG",
+            "grid": false,
+            "ticks_in": true,
+        }));
+        save_kth_file(&path, &styled).expect("save styled");
+        let loaded = load_kth_file(&path).expect("load styled");
+        assert_eq!(loaded.plot_style, styled.plot_style);
+
+        // Phase 1 JSON without plot_style must still deserialize cleanly.
+        let legacy_json = r#"{
+            "schema_version": "1.0.0",
+            "app_version": "0.1.0",
+            "name": "Legacy Phase 1",
+            "active_plugin": null,
+            "datasets": [],
+            "workspace_state": {},
+            "created_at": "2026-12-21T15:00:00Z",
+            "updated_at": "2026-12-21T15:00:00Z"
+        }"#;
+        let legacy: KthProject = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert!(legacy.plot_style.is_none());
+        validate_project(&legacy).expect("legacy must validate");
     }
 }

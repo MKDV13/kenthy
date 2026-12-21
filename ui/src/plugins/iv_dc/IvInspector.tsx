@@ -1,6 +1,11 @@
 import { Copy, Download, ImageDown, RotateCcw } from "lucide-react";
 import { getBridge } from "../../core/bridge";
-import { useWorkbenchStore } from "../../core/store";
+import {
+  PLOT_PALETTES,
+  normalizePlotStyle,
+  useWorkbenchStore,
+} from "../../core/store";
+import type { PlotExportFormat, PlotPaletteId, PlotPresetId } from "../../core/types";
 import type { PluginViewProps } from "../registry";
 import {
   buildIvCsvExport,
@@ -15,7 +20,6 @@ import {
 import type {
   IvBranchFilter,
   IvCurrentUnit,
-  IvExportFormat,
   IvLegendLoc,
   IvPluginConfig,
   IvVoltageUnit,
@@ -24,12 +28,16 @@ import type {
 export function IvInspectorView(_props: PluginViewProps) {
   const project = useWorkbenchStore((s) => s.project);
   const updateProject = useWorkbenchStore((s) => s.updateProject);
+  const applyPlotPreset = useWorkbenchStore((s) => s.applyPlotPreset);
+  const updatePlotStyle = useWorkbenchStore((s) => s.updatePlotStyle);
   const pushToast = useWorkbenchStore((s) => s.pushToast);
 
   const linearResults = useIvRuntimeStore((s) => s.linearResults);
   const opvResults = useIvRuntimeStore((s) => s.opvResults);
 
   const config = getIvConfig(project);
+  const plotStyle = normalizePlotStyle(project.plot_style);
+  const paletteColors = PLOT_PALETTES[plotStyle.palette];
   const datasets = getIvDatasets(project);
   const activeDs =
     datasets.find((d) => d.id === config.activeDatasetId) ?? datasets[0] ?? null;
@@ -84,7 +92,7 @@ export function IvInspectorView(_props: PluginViewProps) {
       pushToast("warning", "Exportação Matplotlib 300–600 DPI requer o sidecar Tauri ativo.");
       return;
     }
-    const ext = config.exportFormat.toLowerCase();
+    const ext = plotStyle.format.toLowerCase();
     const modeMap: Record<IvPluginConfig["plotMode"], string> = {
       linear: "linear",
       semilog: "semilog",
@@ -92,10 +100,10 @@ export function IvInspectorView(_props: PluginViewProps) {
       hysteresis: "hysteresis",
       opv: "opv_combined",
     };
-    const defaultName = `iv_dc_${config.plotMode}_${config.exportDpi}dpi.${ext}`;
+    const defaultName = `iv_dc_${config.plotMode}_${plotStyle.dpi}dpi.${ext}`;
     try {
       const target = await bridge.pickSaveFile(defaultName, [
-        { name: config.exportFormat, extensions: [ext] },
+        { name: plotStyle.format, extensions: [ext] },
       ]);
       if (!target) return;
       const visible = datasets.filter((d, idx) => {
@@ -104,8 +112,9 @@ export function IvInspectorView(_props: PluginViewProps) {
       });
       await bridge.invokePlugin("iv_dc", "export_figure", {
         mode: modeMap[config.plotMode],
-        format: config.exportFormat,
-        dpi: config.exportDpi,
+        format: plotStyle.format,
+        dpi: plotStyle.dpi,
+        plot_style: plotStyle,
         output_path: target,
         options: {
           voltage_unit: config.voltageUnit,
@@ -121,6 +130,7 @@ export function IvInspectorView(_props: PluginViewProps) {
           v0_rectification: config.v0Rectification,
           didv_smooth_window: config.didvSmoothWindow,
           legend_loc: config.legendLoc,
+          grid: plotStyle.grid,
         },
         series: visible.map((ds) => {
           const byName = new Map(ds.series.map((s) => [s.name, s.values]));
@@ -134,7 +144,7 @@ export function IvInspectorView(_props: PluginViewProps) {
           };
         }),
       });
-      pushToast("success", `Figura ${config.exportFormat} (${config.exportDpi} DPI) salva.`);
+      pushToast("success", `Figura ${plotStyle.format} (${plotStyle.dpi} DPI) salva.`);
     } catch (err) {
       pushToast("error", `Erro ao exportar figura: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -376,6 +386,10 @@ export function IvInspectorView(_props: PluginViewProps) {
           {config.analysisMode === "opv" && activeOpv ? (
             <div className="kv-list mono">
               <div className="kv-row">
+                <span className="kv-key">Condição</span>
+                <span className="kv-val">{activeOpv.condition}</span>
+              </div>
+              <div className="kv-row">
                 <span className="kv-key">Jsc (mA/cm²)</span>
                 <span className="kv-val">{formatFixed(activeOpv.metrics.j_sc_ma_cm2, 2)}</span>
               </div>
@@ -433,17 +447,57 @@ export function IvInspectorView(_props: PluginViewProps) {
         </div>
       )}
 
-      {/* Export section */}
+      {/* Export section (linked to global OriginPro publication style) */}
       <div className="iv-inspector-section" style={{ borderBottom: "none", paddingBottom: 0 }}>
-        <span className="iv-inspector-title">Exportação</span>
+        <span className="iv-inspector-title">Estilo Global &amp; Exportação</span>
+        <div className="field">
+          <label htmlFor="iv-plot-preset">Preset OriginPro</label>
+          <select
+            id="iv-plot-preset"
+            className="iv-select"
+            value={plotStyle.preset}
+            onChange={(e) => applyPlotPreset(e.target.value as PlotPresetId)}
+          >
+            <option value="origin_publication">Publicação OriginPro</option>
+            <option value="presentation">Apresentação</option>
+            <option value="compact_paper">Artigo Compacto</option>
+          </select>
+        </div>
+        <div className="field">
+          <label
+            htmlFor="iv-plot-palette"
+            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}
+          >
+            <span>Paleta</span>
+            <span className="style-swatches" aria-hidden="true">
+              {paletteColors.slice(0, 5).map((hex) => (
+                <span key={hex} className="style-swatch-dot" style={{ background: hex }} />
+              ))}
+            </span>
+          </label>
+          <select
+            id="iv-plot-palette"
+            className="iv-select"
+            value={plotStyle.palette}
+            onChange={(e) => updatePlotStyle({ palette: e.target.value as PlotPaletteId })}
+          >
+            <option value="okabe_ito">Okabe-Ito</option>
+            <option value="paul_tol">Paul Tol</option>
+            <option value="classic_lab">Clássica Lab</option>
+          </select>
+        </div>
         <div className="iv-grid-2">
           <div className="field">
             <label htmlFor="iv-dpi">DPI</label>
             <select
               id="iv-dpi"
               className="iv-select"
-              value={config.exportDpi}
-              onChange={(e) => updateCfg({ exportDpi: Number(e.target.value) === 600 ? 600 : 300 })}
+              value={plotStyle.dpi >= 600 ? 600 : 300}
+              onChange={(e) => {
+                const dpiVal: 300 | 600 = Number(e.target.value) === 600 ? 600 : 300;
+                updatePlotStyle({ dpi: dpiVal });
+                updateCfg({ exportDpi: dpiVal });
+              }}
             >
               <option value={300}>300 DPI</option>
               <option value={600}>600 DPI</option>
@@ -454,14 +508,36 @@ export function IvInspectorView(_props: PluginViewProps) {
             <select
               id="iv-fmt"
               className="iv-select"
-              value={config.exportFormat}
-              onChange={(e) => updateCfg({ exportFormat: e.target.value as IvExportFormat })}
+              value={plotStyle.format}
+              onChange={(e) => {
+                const fmtVal = e.target.value as PlotExportFormat;
+                updatePlotStyle({ format: fmtVal });
+                updateCfg({ exportFormat: fmtVal });
+              }}
             >
               <option value="PNG">PNG</option>
               <option value="SVG">SVG</option>
               <option value="PDF">PDF</option>
             </select>
           </div>
+        </div>
+        <div className="iv-grid-2">
+          <label className="iv-check-row">
+            <input
+              type="checkbox"
+              checked={plotStyle.grid}
+              onChange={(e) => updatePlotStyle({ grid: e.target.checked })}
+            />
+            <span>Grade</span>
+          </label>
+          <label className="iv-check-row">
+            <input
+              type="checkbox"
+              checked={plotStyle.ticks_in}
+              onChange={(e) => updatePlotStyle({ ticks_in: e.target.checked })}
+            />
+            <span>Ticks int.</span>
+          </label>
         </div>
         <div className="field">
           <label htmlFor="iv-leg">Legenda na figura</label>
@@ -485,7 +561,9 @@ export function IvInspectorView(_props: PluginViewProps) {
           disabled={datasets.length === 0}
         >
           <ImageDown size={14} />
-          <span>Exportar Figura ({config.exportDpi} DPI)</span>
+          <span>
+            Exportar {plotStyle.format} ({plotStyle.dpi} DPI)
+          </span>
         </button>
         <div className="iv-grid-2">
           <button type="button" className="btn" onClick={() => void handleCopyCsv()} disabled={datasets.length === 0}>

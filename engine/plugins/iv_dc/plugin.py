@@ -17,17 +17,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from engine.plugins.iv_dc.analysis import (
-    AM15G_IRRADIANCE_MW_CM2,
-    analyze_hysteresis,
-    compute_differential_conductance,
-    compute_rectification_ratio,
-    extract_opv_parameters,
-    fit_ohmic_regime,
-    prepare_semilog,
-)
-from engine.plugins.iv_dc.parser import ParseOptions, parse_iv_bytes
-from engine.plugins.iv_dc.plotting import render_iv_figure
 from engine.protocol import CancelledError, ErrorCode, RpcError
 
 logger = logging.getLogger("kenthy.plugins.iv_dc")
@@ -91,6 +80,8 @@ def _handle_parse_files(
     raw_files = params.get("files")
     if not isinstance(raw_files, list) or not raw_files:
         raise RpcError(ErrorCode.INVALID_PARAMS, "Campo 'files' deve ser uma lista não vazia.")
+
+    from engine.plugins.iv_dc.parser import ParseOptions, parse_iv_bytes  # noqa: PLC0415
 
     opts_raw = params.get("options") if isinstance(params.get("options"), dict) else {}
     options = ParseOptions(
@@ -177,6 +168,14 @@ def _handle_analyze_linear(
     if cancel_event.is_set():
         raise CancelledError("Análise linear cancelada.")
 
+    from engine.plugins.iv_dc.analysis import (  # noqa: PLC0415
+        analyze_hysteresis,
+        compute_differential_conductance,
+        compute_rectification_ratio,
+        fit_ohmic_regime,
+        prepare_semilog,
+    )
+
     try:
         ohmic = fit_ohmic_regime(
             voltage,
@@ -260,6 +259,11 @@ def _handle_analyze_opv(
     if cancel_event.is_set():
         raise CancelledError("Análise OPV cancelada.")
 
+    from engine.plugins.iv_dc.analysis import (  # noqa: PLC0415
+        AM15G_IRRADIANCE_MW_CM2,
+        extract_opv_parameters,
+    )
+
     try:
         result = extract_opv_parameters(
             voltage,
@@ -297,13 +301,19 @@ def _handle_export_figure(
     if cancel_event.is_set():
         raise CancelledError("Exportação de figura cancelada.")
 
+    from engine.plugins.iv_dc.plotting import render_iv_figure  # noqa: PLC0415
+
+    plot_style_raw = params.get("plot_style") if isinstance(params.get("plot_style"), dict) else None
+    fmt_raw = params.get("format")
+    dpi_raw = params.get("dpi")
     try:
         result = render_iv_figure(
             series_list,
             mode=str(params.get("mode", "linear")),
-            fmt=str(params.get("format", "PNG")),
-            dpi=int(params.get("dpi", 300)),
+            fmt=str(fmt_raw) if fmt_raw is not None else None,
+            dpi=int(dpi_raw) if dpi_raw is not None else None,
             options=params.get("options") if isinstance(params.get("options"), dict) else {},
+            plot_style=plot_style_raw,
             output_path=params.get("output_path"),
             return_base64=bool(params.get("return_base64", False)),
         )

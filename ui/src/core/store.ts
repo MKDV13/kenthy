@@ -7,7 +7,11 @@ import type {
   DemoOutcome,
   EngineConnectionStatus,
   EngineHealth,
+  GlobalPlotStyle,
   KthProject,
+  PlotExportFormat,
+  PlotPaletteId,
+  PlotPresetId,
   PluginErrorRecord,
   PluginManifest,
   RpcProgressParams,
@@ -17,6 +21,110 @@ import type {
 
 const MAX_HISTORY_ENTRIES = 50;
 const APP_VERSION = "0.1.0";
+
+export const PLOT_PALETTES: Record<PlotPaletteId, readonly string[]> = {
+  okabe_ito: ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#333333"],
+  paul_tol: ["#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3377", "#BBBBBB"],
+  classic_lab: ["#1F1F1F", "#D62728", "#1F77B4", "#2CA02C", "#9467BD", "#FF7F0E", "#8C564B"],
+};
+
+export const PLOT_STYLE_PRESETS: Record<PlotPresetId, GlobalPlotStyle> = {
+  origin_publication: {
+    preset: "origin_publication",
+    palette: "okabe_ito",
+    dpi: 300,
+    format: "PNG",
+    grid: false,
+    ticks_in: true,
+    minor_ticks: true,
+    box_frame: true,
+    font_family: "sans-serif",
+    font_size: 11,
+    line_width: 1.5,
+    marker_size: 3.8,
+    spine_width: 1.1,
+    figure_width_in: 7.2,
+    figure_height_in: 5.0,
+  },
+  presentation: {
+    preset: "presentation",
+    palette: "okabe_ito",
+    dpi: 300,
+    format: "PNG",
+    grid: true,
+    ticks_in: true,
+    minor_ticks: false,
+    box_frame: true,
+    font_family: "sans-serif",
+    font_size: 13.5,
+    line_width: 2.2,
+    marker_size: 5.2,
+    spine_width: 1.4,
+    figure_width_in: 8.6,
+    figure_height_in: 5.4,
+  },
+  compact_paper: {
+    preset: "compact_paper",
+    palette: "paul_tol",
+    dpi: 600,
+    format: "SVG",
+    grid: false,
+    ticks_in: true,
+    minor_ticks: true,
+    box_frame: true,
+    font_family: "sans-serif",
+    font_size: 9,
+    line_width: 1.2,
+    marker_size: 3.0,
+    spine_width: 0.95,
+    figure_width_in: 3.5,
+    figure_height_in: 2.7,
+  },
+};
+
+export const DEFAULT_PLOT_STYLE: GlobalPlotStyle = {
+  ...PLOT_STYLE_PRESETS.origin_publication,
+};
+
+function clampFinite(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
+export function normalizePlotStyle(raw?: Partial<GlobalPlotStyle> | null): GlobalPlotStyle {
+  const input = raw && typeof raw === "object" ? raw : {};
+  const presetId: PlotPresetId =
+    input.preset && input.preset in PLOT_STYLE_PRESETS ? input.preset : "origin_publication";
+  const base = PLOT_STYLE_PRESETS[presetId];
+  const palette: PlotPaletteId =
+    input.palette && input.palette in PLOT_PALETTES ? input.palette : base.palette;
+  const format: PlotExportFormat =
+    input.format === "PNG" || input.format === "SVG" || input.format === "PDF"
+      ? input.format
+      : base.format;
+  return {
+    preset: presetId,
+    palette,
+    dpi: Math.round(clampFinite(input.dpi, base.dpi, 150, 1200)),
+    format,
+    grid: typeof input.grid === "boolean" ? input.grid : base.grid,
+    ticks_in: typeof input.ticks_in === "boolean" ? input.ticks_in : base.ticks_in,
+    minor_ticks: typeof input.minor_ticks === "boolean" ? input.minor_ticks : base.minor_ticks,
+    box_frame: typeof input.box_frame === "boolean" ? input.box_frame : base.box_frame,
+    font_family:
+      typeof input.font_family === "string" && input.font_family.trim().length > 0
+        ? input.font_family.trim()
+        : base.font_family,
+    font_size: clampFinite(input.font_size, base.font_size, 6, 36),
+    line_width: clampFinite(input.line_width, base.line_width, 0.4, 6.0),
+    marker_size: clampFinite(input.marker_size, base.marker_size, 1.0, 16.0),
+    spine_width: clampFinite(input.spine_width, base.spine_width, 0.4, 4.0),
+    figure_width_in: clampFinite(input.figure_width_in, base.figure_width_in, 2.0, 24.0),
+    figure_height_in: clampFinite(input.figure_height_in, base.figure_height_in, 2.0, 24.0),
+  };
+}
 
 export function createEmptyProject(name = "Novo Projeto"): KthProject {
   const now = new Date().toISOString();
@@ -29,6 +137,7 @@ export function createEmptyProject(name = "Novo Projeto"): KthProject {
     workspace_state: {
       active_view: "workbench",
     },
+    plot_style: { ...DEFAULT_PLOT_STYLE },
     created_at: now,
     updated_at: now,
   };
@@ -86,6 +195,8 @@ export interface WorkbenchState {
   applyProgressEvent: (event: RpcProgressParams) => void;
 
   updateProject: (updater: (draft: KthProject) => KthProject) => void;
+  applyPlotPreset: (preset: PlotPresetId) => void;
+  updatePlotStyle: (patch: Partial<GlobalPlotStyle>) => void;
   undo: () => void;
   redo: () => void;
   canUndo: () => boolean;
@@ -284,6 +395,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }));
   },
 
+  applyPlotPreset(preset) {
+    const base = PLOT_STYLE_PRESETS[preset];
+    get().updateProject((draft) => ({
+      ...draft,
+      plot_style: { ...base },
+    }));
+  },
+
+  updatePlotStyle(patch) {
+    get().updateProject((draft) => {
+      const current = normalizePlotStyle(draft.plot_style);
+      const next = normalizePlotStyle({ ...current, ...patch });
+      return {
+        ...draft,
+        plot_style: next,
+      };
+    });
+  },
+
   undo() {
     const { past, project, future } = get();
     const previous = past[past.length - 1];
@@ -339,7 +469,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (!selected) {
         return;
       }
-      const loaded = await bridge.loadProjectFile(selected);
+      const loadedRaw = await bridge.loadProjectFile(selected);
+      const loaded: KthProject = {
+        ...loadedRaw,
+        plot_style: normalizePlotStyle(loadedRaw.plot_style),
+      };
       const nextActive =
         loaded.active_plugin &&
         (uiPluginRegistry.has(loaded.active_plugin) ||

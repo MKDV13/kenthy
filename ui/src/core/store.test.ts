@@ -162,4 +162,45 @@ describe("useWorkbenchStore", () => {
     expect(Object.keys(useWorkbenchStore.getState().tasks)).toHaveLength(0);
     expect(useWorkbenchStore.getState().lastDemoOutcome?.status).toBe("cancelled");
   });
+
+  it("applies global plot style presets and updates with Undo/Redo and .kth compat", async () => {
+    const store = useWorkbenchStore.getState();
+    store.applyPlotPreset("compact_paper");
+    expect(useWorkbenchStore.getState().project.plot_style?.preset).toBe("compact_paper");
+    expect(useWorkbenchStore.getState().project.plot_style?.dpi).toBe(600);
+    expect(useWorkbenchStore.getState().project.plot_style?.format).toBe("SVG");
+    expect(useWorkbenchStore.getState().isDirty).toBe(true);
+
+    useWorkbenchStore.getState().updatePlotStyle({ palette: "classic_lab", grid: true });
+    expect(useWorkbenchStore.getState().project.plot_style?.palette).toBe("classic_lab");
+    expect(useWorkbenchStore.getState().project.plot_style?.grid).toBe(true);
+
+    useWorkbenchStore.getState().undo();
+    expect(useWorkbenchStore.getState().project.plot_style?.palette).toBe("paul_tol");
+    expect(useWorkbenchStore.getState().project.plot_style?.grid).toBe(false);
+
+    useWorkbenchStore.getState().redo();
+    expect(useWorkbenchStore.getState().project.plot_style?.palette).toBe("classic_lab");
+
+    // Simulate opening a Phase 1 .kth file without plot_style
+    const legacy = createEmptyProject("Legado Fase 1");
+    delete legacy.plot_style;
+    const savedPayloads: Array<{ path: string; plotStyle: unknown }> = [];
+    const { adapter } = makeMockBridge({
+      pickOpenProjectPath: async () => "C:\\tmp\\legacy.kth",
+      loadProjectFile: async () => legacy,
+      pickSaveProjectPath: async () => "C:\\tmp\\saved.kth",
+      saveProjectFile: async (path, proj) => {
+        savedPayloads.push({ path, plotStyle: proj.plot_style });
+      },
+    });
+    setBridgeAdapter(adapter);
+
+    await useWorkbenchStore.getState().openProject();
+    expect(useWorkbenchStore.getState().project.plot_style?.preset).toBe("origin_publication");
+
+    await useWorkbenchStore.getState().saveProject(false);
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0]?.plotStyle).toBeDefined();
+  });
 });

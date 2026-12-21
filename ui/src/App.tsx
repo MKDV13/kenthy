@@ -14,6 +14,7 @@ export function App() {
   const initialize = useWorkbenchStore((s) => s.initialize);
   const undo = useWorkbenchStore((s) => s.undo);
   const redo = useWorkbenchStore((s) => s.redo);
+  const openProject = useWorkbenchStore((s) => s.openProject);
   const saveProject = useWorkbenchStore((s) => s.saveProject);
   const leftWidth = useWorkbenchStore((s) => s.leftWidth);
   const rightWidth = useWorkbenchStore((s) => s.rightWidth);
@@ -33,13 +34,34 @@ export function App() {
   }, [initialize]);
 
   useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName.toLowerCase();
+      return (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target.isContentEditable
+      );
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey)) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === "s") {
         event.preventDefault();
         void saveProject(false);
-      } else if (key === "z" && !event.shiftKey) {
+        return;
+      }
+      if (key === "o") {
+        event.preventDefault();
+        void openProject();
+        return;
+      }
+      if (isEditableTarget(event.target)) {
+        return;
+      }
+      if (key === "z" && !event.shiftKey) {
         event.preventDefault();
         undo();
       } else if (key === "y" || (key === "z" && event.shiftKey)) {
@@ -49,7 +71,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, saveProject]);
+  }, [undo, redo, openProject, saveProject]);
 
   useEffect(() => {
     if (!dragTarget) return;

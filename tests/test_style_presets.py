@@ -1,0 +1,182 @@
+"""Tests for the global OriginPro publication style engine (engine.core.style)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+from jsonschema import Draft202012Validator
+
+from engine.core.style import (
+    DEFAULT_PALETTE,
+    DEFAULT_PRESET,
+    PLOT_PALETTES,
+    PLOT_PRESETS,
+    apply_origin_style,
+    get_palette_colors,
+    normalize_plot_style,
+)
+from engine.plugins.iv_dc.plotting import render_iv_figure
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DATASET_SCHEMA = json.loads((REPO_ROOT / "schemas" / "dataset.schema.json").read_text(encoding="utf-8"))
+PLOT_STYLE_SCHEMA = {
+    "$schema": DATASET_SCHEMA["$schema"],
+    "$defs": DATASET_SCHEMA["$defs"],
+    "$ref": "#/$defs/plot_style",
+}
+PLOT_STYLE_VALIDATOR = Draft202012Validator(PLOT_STYLE_SCHEMA)
+
+
+def test_import_style_module_does_not_load_matplotlib() -> None:
+    code = (
+        "import sys; "
+        "import engine.core.style; "
+        "assert 'matplotlib' not in sys.modules; "
+        "assert 'matplotlib.pyplot' not in sys.modules; "
+        "assert 'scipy' not in sys.modules; "
+        "assert 'pandas' not in sys.modules; "
+        "assert 'numpy' not in sys.modules"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_normalize_plot_style_presets_palettes_and_safe_defaults() -> None:
+    default_style = normalize_plot_style(None)
+    assert default_style["preset"] == DEFAULT_PRESET
+    assert default_style["palette"] == DEFAULT_PALETTE
+    PLOT_STYLE_VALIDATOR.validate(default_style)
+    json.dumps(default_style, allow_nan=False)
+
+    for preset_id in PLOT_PRESETS:
+        norm = normalize_plot_style({"preset": preset_id})
+        assert norm["preset"] == preset_id
+        PLOT_STYLE_VALIDATOR.validate(norm)
+        json.dumps(norm, allow_nan=False)
+
+    for palette_id, expected_colors in PLOT_PALETTES.items():
+        colors = get_palette_colors(palette_id)
+        assert colors == list(expected_colors)
+        assert all(c.startswith("#") and len(c) == 7 for c in colors)
+
+    # Invalid / hostile values must fall back or clamp safely without NaN/Inf.
+    sanitized = normalize_plot_style(
+        {
+            "preset": "nonexistent",
+            "palette": "unknown",
+            "format": "BMP",
+            "dpi": 99999,
+            "grid": "yes",  # type: ignore[dict-item]
+            "font_size": float("nan"),
+            "line_width": 99.0,
+            "marker_size": 0.01,
+            "figure_width_in": True,  # type: ignore[dict-item]
+        }
+    )
+    assert sanitized["preset"] == DEFAULT_PRESET
+    assert sanitized["palette"] == DEFAULT_PALETTE
+    assert sanitized["format"] == "PNG"
+    assert sanitized["dpi"] == 1200
+    assert sanitized["grid"] is False
+    assert sanitized["font_size"] == PLOT_PRESETS[DEFAULT_PRESET]["font_size"]
+    assert sanitized["line_width"] == 6.0
+    assert sanitized["marker_size"] == 1.0
+    assert sanitized["figure_width_in"] == PLOT_PRESETS[DEFAULT_PRESET]["figure_width_in"]
+    PLOT_STYLE_VALIDATOR.validate(sanitized)
+    json.dumps(sanitized, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("style_input", "log_y", "legend_loc"),
+    [
+        ({"preset": "origin_publication", "grid": False, "ticks_in": True}, False, "best"),
+        ({"preset": "presentation", "grid": True, "ticks_in": False, "box_frame": False}, False, "outside_right"),
+        ({"preset": "compact_paper", "minor_ticks": True, "palette": "paul_tol"}, True, "none"),
+    ],
+)
+def test_apply_origin_style_without_figure_leak(
+    style_input: dict[str, object],
+    log_y: bool,
+    legend_loc: str,
+) -> None:
+    before = set(plt.get_fignums())
+    fig, ax = plt.subplots()
+    try:
+        x = np.linspace(0.0, 2.0, 20)
+        y = np.exp(x) if log_y else x * 2.0
+        ax.plot(x, y, label="Série A")
+        if log_y:
+            ax.set_yscale("log")
+        applied = apply_origin_style(
+            fig,
+            ax,
+            style_input,
+            xlabel="Tensão, V (V)",
+            ylabel="Corrente, I (mA)",
+            title="Teste Estilo",
+            log_y=log_y,
+            legend_loc=legend_loc,
+        )
+        assert applied["preset"] == style_input["preset"]
+        assert ax.get_xlabel() == "Tensão, V (V)"
+        assert ax.get_ylabel() == "Corrente, I (mA)"
+        if style_input.get("box_frame") is False:
+            assert not ax.spines["top"].get_visible()
+            assert not ax.spines["right"].get_visible()
+        else:
+            assert ax.spines["top"].get_visible()
+            assert ax.spines["right"].get_visible()
+    finally:
+        plt.close(fig)
+
+    assert set(plt.get_fignums()) == before
+
+
+def test_render_iv_figure_applies_plot_style_presets(tmp_path: Path) -> None:
+    before = set(plt.get_fignums())
+    v = np.linspace(-0.2, 1.0, 31)
+    i = (-15.0 + 1e-5 * (np.exp(16.0 * v) - 1.0)) * 1e-3 * 0.1
+    series = [{"label": "OPV-Preset", "voltage": v.tolist(), "current": i.tolist()}]
+
+    svg_path = tmp_path / "compact_paper.svg"
+    res_svg = render_iv_figure(
+        series,
+        mode="linear",
+        plot_style={"preset": "compact_paper", "palette": "paul_tol", "grid": False},
+        output_path=svg_path,
+    )
+    assert svg_path.is_file()
+    assert b"<svg" in svg_path.read_bytes()
+    assert res_svg["format"] == "SVG"
+    assert res_svg["dpi"] == 600
+    assert res_svg["plot_style"]["palette"] == "paul_tol"
+    PLOT_STYLE_VALIDATOR.validate(res_svg["plot_style"])
+
+    png_path = tmp_path / "presentation.png"
+    res_png = render_iv_figure(
+        series,
+        mode="linear",
+        plot_style={"preset": "presentation", "palette": "classic_lab", "dpi": 300, "format": "PNG"},
+        output_path=png_path,
+    )
+    assert png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert res_png["format"] == "PNG"
+    assert res_png["dpi"] == 300
+    assert res_png["plot_style"]["palette"] == "classic_lab"
+
+    assert set(plt.get_fignums()) == before

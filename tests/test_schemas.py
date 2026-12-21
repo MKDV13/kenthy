@@ -121,5 +121,30 @@ def test_dataset_and_kth_project_schema() -> None:
     }
     validator.validate(project)
 
+    styled_project = dict(
+        project,
+        plot_style={
+            "preset": "origin_publication",
+            "palette": "okabe_ito",
+            "dpi": 600,
+            "format": "SVG",
+            "grid": False,
+            "ticks_in": True,
+            "minor_ticks": True,
+            "box_frame": True,
+            "font_family": "sans-serif",
+            "font_size": 11.0,
+            "line_width": 1.5,
+            "marker_size": 3.8,
+            "spine_width": 1.1,
+            "figure_width_in": 7.2,
+            "figure_height_in": 5.0,
+        },
+    )
+    validator.validate(styled_project)
+
+    bad_style_project = dict(project, plot_style={"preset": "unknown_preset", "dpi": 50})
+    assert not validator.is_valid(bad_style_project)
+
     bad_project = dict(project, schema_version="2.0.0")
     assert not validator.is_valid(bad_project)

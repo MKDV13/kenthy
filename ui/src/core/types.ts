@@ -70,6 +70,28 @@ export interface ScientificDataset {
   created_at: string;
 }
 
+export type PlotPresetId = "origin_publication" | "presentation" | "compact_paper";
+export type PlotPaletteId = "okabe_ito" | "paul_tol" | "classic_lab";
+export type PlotExportFormat = "PNG" | "SVG" | "PDF";
+
+export interface GlobalPlotStyle {
+  preset: PlotPresetId;
+  palette: PlotPaletteId;
+  dpi: number;
+  format: PlotExportFormat;
+  grid: boolean;
+  ticks_in: boolean;
+  minor_ticks: boolean;
+  box_frame: boolean;
+  font_family: string;
+  font_size: number;
+  line_width: number;
+  marker_size: number;
+  spine_width: number;
+  figure_width_in: number;
+  figure_height_in: number;
+}
+
 export interface KthProject {
   schema_version: "1.0.0";
   app_version: string;
@@ -77,6 +99,7 @@ export interface KthProject {
   active_plugin: string | null;
   datasets: ScientificDataset[];
   workspace_state: Record<string, unknown>;
+  plot_style?: GlobalPlotStyle;
   created_at: string;
   updated_at: string;
 }
