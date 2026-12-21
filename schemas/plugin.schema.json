@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kenthy.dev/schemas/plugin.schema.json",
+  "title": "Kenthy Plugin Manifest",
+  "description": "Declarative manifest for an isolated lone-wolf scientific technique plugin.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{1,47}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$"
+    },
+    "icon": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "order": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "extensions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^\\.[a-zA-Z0-9]+$"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "supports_progress": {
+            "type": "boolean"
+          },
+          "supports_cancel": {
+            "type": "boolean"
+          }
+        },
+        "required": ["name", "label", "description"],
+        "additionalProperties": false
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "import": { "type": "boolean" },
+        "export": { "type": "boolean" },
+        "fit": { "type": "boolean" },
+        "batch": { "type": "boolean" },
+        "streaming": { "type": "boolean" }
+      },
+      "required": ["import", "export", "fit", "batch"],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "version",
+    "icon",
+    "order",
+    "description",
+    "extensions",
+    "actions",
+    "capabilities"
+  ],
+  "additionalProperties": false
+}

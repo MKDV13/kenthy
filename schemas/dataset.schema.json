@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kenthy.dev/schemas/dataset.schema.json",
+  "title": "Kenthy Scientific Dataset and .kth Project Envelope",
+  "description": "Standardized scientific dataset format and versioned project.json envelope stored inside .kth ZIP archives.",
+  "oneOf": [
+    { "$ref": "#/$defs/dataset" },
+    { "$ref": "#/$defs/kth_project" }
+  ],
+  "$defs": {
+    "series": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "unit": { "type": "string" },
+        "values": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "uncertainty": {
+          "type": "array",
+          "items": { "type": "number" }
+        }
+      },
+      "required": ["name", "label", "unit", "values"],
+      "additionalProperties": false
+    },
+    "dataset": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "plugin_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,47}$"
+        },
+        "source_file": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ]
+        },
+        "series": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/series" }
+        },
+        "outlier_mask": {
+          "type": "array",
+          "items": { "type": "boolean" }
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "created_at": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "plugin_id",
+        "series",
+        "outlier_mask",
+        "metadata",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "kth_project": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0.0"
+        },
+        "app_version": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "active_plugin": {
+          "oneOf": [
+            { "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,47}$" },
+            { "type": "null" }
+          ]
+        },
+        "datasets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/dataset" }
+        },
+        "workspace_state": {
+          "type": "object"
+        },
+        "created_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updated_at": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "app_version",
+        "name",
+        "active_plugin",
+        "datasets",
+        "workspace_state",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

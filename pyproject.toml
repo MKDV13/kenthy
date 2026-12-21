@@ -1,0 +1,20 @@
+[project]
+name = "kenthy-engine"
+version = "0.1.0"
+description = "Kenthy scientific engine sidecar (JSON-RPC 2.0 over stdin/stdout)"
+requires-python = ">=3.10"
+dependencies = [
+    "jsonschema>=4.20,<5",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["F", "E9", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]

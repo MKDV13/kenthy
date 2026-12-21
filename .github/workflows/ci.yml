@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-engine:
+    name: Python Engine
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Ruff lint
+        run: ruff check engine tests
+      - name: Pytest suite
+        run: pytest tests -q
+
+  rust-tauri:
+    name: Rust Tauri Shell
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Create frontendDist stub for tauri::generate_context!
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ui/dist | Out-Null
+          Set-Content -Path ui/dist/index.html -Value "<!doctype html><html><body></body></html>"
+      - name: Cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Cargo clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  ui-typescript:
+    name: UI TypeScript
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install UI dependencies
+        run: npm --prefix ui ci
+      - name: Typecheck
+        run: npm --prefix ui run typecheck
+      - name: Vitest
+        run: npm --prefix ui test
+      - name: Build UI
+        run: npm --prefix ui run build

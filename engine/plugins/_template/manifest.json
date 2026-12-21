@@ -1,0 +1,25 @@
+{
+  "id": "template_example",
+  "name": "Template Plugin",
+  "version": "0.1.0",
+  "icon": "flask-conical",
+  "order": 999,
+  "description": "Reference lone-wolf plugin template ignored at runtime because its directory starts with '_'.",
+  "extensions": [".csv", ".txt"],
+  "actions": [
+    {
+      "name": "ping",
+      "label": "Ping",
+      "description": "Verify plugin dispatch, streaming progress, and cooperative cancellation.",
+      "supports_progress": true,
+      "supports_cancel": true
+    }
+  ],
+  "capabilities": {
+    "import": false,
+    "export": false,
+    "fit": false,
+    "batch": false,
+    "streaming": true
+  }
+}

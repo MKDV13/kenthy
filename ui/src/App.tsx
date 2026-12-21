@@ -1,0 +1,128 @@
+import { X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useWorkbenchStore } from "./core/store";
+import { ExplorerPanel } from "./components/ExplorerPanel";
+import { InspectorPanel } from "./components/InspectorPanel";
+import { PluginRail } from "./components/PluginRail";
+import { StatusBar } from "./components/StatusBar";
+import { Topbar } from "./components/Topbar";
+import { WorkbenchViewport } from "./components/WorkbenchViewport";
+
+type DragTarget = "left" | "right" | null;
+
+export function App() {
+  const initialize = useWorkbenchStore((s) => s.initialize);
+  const undo = useWorkbenchStore((s) => s.undo);
+  const redo = useWorkbenchStore((s) => s.redo);
+  const saveProject = useWorkbenchStore((s) => s.saveProject);
+  const leftWidth = useWorkbenchStore((s) => s.leftWidth);
+  const rightWidth = useWorkbenchStore((s) => s.rightWidth);
+  const setPanelWidths = useWorkbenchStore((s) => s.setPanelWidths);
+  const toasts = useWorkbenchStore((s) => s.toasts);
+  const dismissToast = useWorkbenchStore((s) => s.dismissToast);
+
+  const [dragTarget, setDragTarget] = useState<DragTarget>(null);
+  const dragStartRef = useRef<{ x: number; left: number; right: number }>({
+    x: 0,
+    left: leftWidth,
+    right: rightWidth,
+  });
+
+  useEffect(() => {
+    void initialize();
+  }, [initialize]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === "s") {
+        event.preventDefault();
+        void saveProject(false);
+      } else if (key === "z" && !event.shiftKey) {
+        event.preventDefault();
+        undo();
+      } else if (key === "y" || (key === "z" && event.shiftKey)) {
+        event.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [undo, redo, saveProject]);
+
+  useEffect(() => {
+    if (!dragTarget) return;
+
+    const onPointerMove = (event: PointerEvent) => {
+      const delta = event.clientX - dragStartRef.current.x;
+      if (dragTarget === "left") {
+        setPanelWidths(dragStartRef.current.left + delta, dragStartRef.current.right);
+      } else {
+        setPanelWidths(dragStartRef.current.left, dragStartRef.current.right - delta);
+      }
+    };
+
+    const onPointerUp = () => setDragTarget(null);
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [dragTarget, setPanelWidths]);
+
+  const startResize = (target: "left" | "right", clientX: number) => {
+    dragStartRef.current = { x: clientX, left: leftWidth, right: rightWidth };
+    setDragTarget(target);
+  };
+
+  return (
+    <div className="workbench-shell">
+      <Topbar />
+
+      <div className="workbench-body">
+        <PluginRail />
+        <ExplorerPanel width={leftWidth} />
+        <div
+          className={`split-handle ${dragTarget === "left" ? "dragging" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Redimensionar Explorador"
+          onPointerDown={(e) => startResize("left", e.clientX)}
+        />
+        <WorkbenchViewport />
+        <div
+          className={`split-handle ${dragTarget === "right" ? "dragging" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Redimensionar Inspetor"
+          onPointerDown={(e) => startResize("right", e.clientX)}
+        />
+        <InspectorPanel width={rightWidth} />
+      </div>
+
+      <StatusBar />
+
+      {toasts.length > 0 && (
+        <div className="toast-stack" aria-live="polite">
+          {toasts.map((toast) => (
+            <div key={toast.id} className={`toast ${toast.level}`}>
+              <span>{toast.message}</span>
+              <button
+                type="button"
+                className="btn btn-icon"
+                style={{ width: 22, height: 22, border: "none", background: "transparent" }}
+                onClick={() => dismissToast(toast.id)}
+                aria-label="Fechar notificação"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

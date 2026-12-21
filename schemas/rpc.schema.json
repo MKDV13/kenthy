@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kenthy.dev/schemas/rpc.schema.json",
+  "title": "Kenthy JSON-RPC 2.0 NDJSON Envelope",
+  "description": "Single-line NDJSON frames exchanged exclusively over stdin/stdout between Rust and the Python scientific engine.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/success_response" },
+    { "$ref": "#/$defs/error_response" },
+    { "$ref": "#/$defs/progress_notification" }
+  ],
+  "$defs": {
+    "request_id": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "integer" }
+      ]
+    },
+    "error_code": {
+      "type": "integer",
+      "enum": [
+        -32700,
+        -32600,
+        -32601,
+        -32602,
+        -32603,
+        -32000,
+        -32001,
+        -32002,
+        -32003,
+        -32004
+      ],
+      "description": "Standard JSON-RPC 2.0 codes plus Kenthy codes: -32000 plugin error, -32001 cancelled, -32002 timeout, -32003 plugin not found, -32004 serialization error."
+    },
+    "error_object": {
+      "type": "object",
+      "properties": {
+        "code": { "$ref": "#/$defs/error_code" },
+        "message": { "type": "string", "minLength": 1 },
+        "data": {}
+      },
+      "required": ["code", "message"],
+      "additionalProperties": false
+    },
+    "cancel_params": {
+      "type": "object",
+      "properties": {
+        "request_id": { "$ref": "#/$defs/request_id" }
+      },
+      "required": ["request_id"],
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "$ref": "#/$defs/request_id" },
+        "method": {
+          "type": "string",
+          "pattern": "^(system\\.[a-z][a-z0-9_]*|plugin\\.[a-z][a-z0-9_-]{1,47}\\.[a-z][a-z0-9_]*)$"
+        },
+        "params": { "type": "object" }
+      },
+      "required": ["jsonrpc", "id", "method"],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "method": { "const": "system.cancel" }
+        }
+      },
+      "then": {
+        "required": ["params"],
+        "properties": {
+          "params": { "$ref": "#/$defs/cancel_params" }
+        }
+      }
+    },
+    "success_response": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "$ref": "#/$defs/request_id" },
+        "result": { "type": "object" }
+      },
+      "required": ["jsonrpc", "id", "result"],
+      "additionalProperties": false
+    },
+    "error_response": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": {
+          "oneOf": [
+            { "$ref": "#/$defs/request_id" },
+            { "type": "null" }
+          ]
+        },
+        "error": { "$ref": "#/$defs/error_object" }
+      },
+      "required": ["jsonrpc", "id", "error"],
+      "additionalProperties": false
+    },
+    "progress_params": {
+      "type": "object",
+      "properties": {
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "message": { "type": "string" },
+        "stage": { "type": "string" }
+      },
+      "required": ["request_id", "percent", "message"],
+      "additionalProperties": false
+    },
+    "progress_notification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "method": { "const": "progress" },
+        "params": { "$ref": "#/$defs/progress_params" }
+      },
+      "required": ["jsonrpc", "method", "params"],
+      "additionalProperties": false
+    }
+  }
+}
