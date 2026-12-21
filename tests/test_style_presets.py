@@ -8,11 +8,11 @@ import sys
 from pathlib import Path
 
 import matplotlib
+import pytest
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import pytest
 from jsonschema import Draft202012Validator
 
 from engine.core.style import (
@@ -91,7 +91,7 @@ def test_normalize_plot_style_presets_palettes_and_safe_defaults() -> None:
     assert sanitized["preset"] == DEFAULT_PRESET
     assert sanitized["palette"] == DEFAULT_PALETTE
     assert sanitized["format"] == "PNG"
-    assert sanitized["dpi"] == 1200
+    assert sanitized["dpi"] == PLOT_PRESETS[DEFAULT_PRESET]["dpi"]
     assert sanitized["grid"] is False
     assert sanitized["font_size"] == PLOT_PRESETS[DEFAULT_PRESET]["font_size"]
     assert sanitized["line_width"] == 6.0
@@ -180,3 +180,41 @@ def test_render_iv_figure_applies_plot_style_presets(tmp_path: Path) -> None:
     assert res_png["plot_style"]["palette"] == "classic_lab"
 
     assert set(plt.get_fignums()) == before
+
+
+@pytest.mark.parametrize("dpi", [0, 200, 1200, 300.5, True])
+def test_render_rejects_unsupported_dpi(dpi: object) -> None:
+    with pytest.raises(ValueError, match="DPI"):
+        render_iv_figure(
+            [{"voltage": [0.0, 1.0], "current": [0.0, 1e-3]}],
+            dpi=dpi,  # type: ignore[arg-type]
+        )
+
+
+def test_render_rejects_invalid_format_and_destination(tmp_path: Path) -> None:
+    series = [{"voltage": [0.0, 1.0], "current": [0.0, 1e-3]}]
+    with pytest.raises(ValueError, match="Formato inválido"):
+        render_iv_figure(series, fmt="BMP")
+    with pytest.raises(ValueError, match="extensão"):
+        render_iv_figure(series, fmt="PNG", output_path=tmp_path / "figure.svg")
+    with pytest.raises(ValueError, match="diretório"):
+        render_iv_figure(series, output_path=tmp_path / "missing" / "figure.png")
+
+    existing = tmp_path / "existing.png"
+    existing.write_bytes(b"keep")
+    with pytest.raises(FileExistsError, match="já existe"):
+        render_iv_figure(series, output_path=existing)
+    assert existing.read_bytes() == b"keep"
+
+
+def test_render_pdf_and_150_dpi_signature(tmp_path: Path) -> None:
+    target = tmp_path / "figure.pdf"
+    result = render_iv_figure(
+        [{"voltage": [0.0, 1.0], "current": [0.0, 1e-3]}],
+        fmt="PDF",
+        dpi=150,
+        output_path=target,
+    )
+    assert target.read_bytes().startswith(b"%PDF-")
+    assert target.stat().st_size > 0
+    assert result["dpi"] == 150

@@ -1,4 +1,4 @@
-import type { PluginManifest } from "../../core/types";
+import type { PlotExportDpi, PluginManifest } from "../../core/types";
 
 export type IvPlotMode = "linear" | "semilog" | "didv" | "hysteresis" | "opv";
 export type IvAnalysisMode = "ohmic" | "opv";
@@ -32,7 +32,7 @@ export interface IvPluginConfig {
   thicknessCm: number | null;
   v0Rectification: number;
   didvSmoothWindow: number;
-  exportDpi: 300 | 600;
+  exportDpi: PlotExportDpi;
   exportFormat: IvExportFormat;
   legendLoc: IvLegendLoc;
   seriesStyles: Record<string, IvSeriesStyle>;
@@ -176,7 +176,7 @@ export const IV_DC_MANIFEST: PluginManifest = {
   icon: "activity",
   order: 10,
   description:
-    "Leitura universal (CSV/TXT/DAT/TSV/XLS), ajuste ôhmico com janela interativa e máscara de outliers, semi-log/retificação, dI/dV, histerese, caracterização OPV (J×V, P×V) e exportação OriginPro em 300–600 DPI.",
+    "Leitura universal (CSV/TXT/DAT/TSV/XLS), ajuste ôhmico com janela interativa e máscara de outliers, semi-log/retificação, dI/dV, histerese, caracterização OPV (J×V, P×V) e exportação OriginPro em 150–600 DPI.",
   extensions: [".csv", ".txt", ".dat", ".tsv", ".xls"],
   actions: [
     {
@@ -207,7 +207,7 @@ export const IV_DC_MANIFEST: PluginManifest = {
       name: "export_figure",
       label: "Exportar Figura de Publicação",
       description:
-        "Gera figura Matplotlib em estilo OriginPro (PNG, SVG ou PDF) em 300–600 DPI com eixos e unidades físicas explícitas.",
+        "Gera figura Matplotlib em estilo OriginPro (PNG, SVG ou PDF) em 150–600 DPI com eixos e unidades físicas explícitas.",
       supports_progress: true,
       supports_cancel: true,
     },

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kenthy.dev/schemas/dataset.schema.json",
-  "title": "Kenthy Scientific Dataset and .kth Project Envelope",
-  "description": "Standardized scientific dataset format and versioned project.json envelope stored inside .kth ZIP archives.",
+  "title": "Kenthy Scientific Dataset and .kenthy Project Envelope",
+  "description": "Standardized scientific dataset format and versioned project.json envelope stored inside .kenthy ZIP archives; legacy .kth archives remain readable.",
   "oneOf": [
     { "$ref": "#/$defs/dataset" },
     { "$ref": "#/$defs/kth_project" }
@@ -81,8 +81,7 @@
         },
         "dpi": {
           "type": "integer",
-          "minimum": 150,
-          "maximum": 1200
+          "enum": [150, 300, 600]
         },
         "format": {
           "type": "string",

@@ -48,7 +48,7 @@ export function ExplorerPanel({ width }: ExplorerPanelProps) {
         <div className="dataset-list">
           {datasets.length === 0 ? (
             <div className="empty-hint">
-              Nenhuma série carregada neste projeto `.kth`.
+              Nenhuma série carregada neste projeto `.kenthy`.
             </div>
           ) : (
             datasets.map((ds) => {

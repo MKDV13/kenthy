@@ -29,6 +29,10 @@ def prepare_action(action: str) -> None:
         from engine.plugins.iv_dc.parser import prepare_parse_dependencies  # noqa: PLC0415
 
         prepare_parse_dependencies()
+    elif action == "export_figure":
+        from engine.plugins.iv_dc.plotting import prepare_plotting_dependencies  # noqa: PLC0415
+
+        prepare_plotting_dependencies()
 
 
 def _sanitize_json_numbers(value: Any) -> Any:
@@ -314,12 +318,25 @@ def _handle_export_figure(
     plot_style_raw = params.get("plot_style") if isinstance(params.get("plot_style"), dict) else None
     fmt_raw = params.get("format")
     dpi_raw = params.get("dpi")
+    if fmt_raw is not None and (
+        not isinstance(fmt_raw, str) or fmt_raw.strip().upper() not in {"PNG", "SVG", "PDF"}
+    ):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "Formato deve ser PNG, SVG ou PDF.")
+    if dpi_raw is not None and (
+        isinstance(dpi_raw, bool) or not isinstance(dpi_raw, int) or dpi_raw not in {150, 300, 600}
+    ):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "DPI deve ser 150, 300 ou 600.")
+    output_path = params.get("output_path")
+    if output_path is not None and (
+        not isinstance(output_path, str) or not output_path.strip()
+    ):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "output_path deve ser um caminho de arquivo válido.")
     try:
         result = render_iv_figure(
             series_list,
             mode=str(params.get("mode", "linear")),
-            fmt=str(fmt_raw) if fmt_raw is not None else None,
-            dpi=int(dpi_raw) if dpi_raw is not None else None,
+            fmt=fmt_raw,
+            dpi=dpi_raw,
             options=params.get("options") if isinstance(params.get("options"), dict) else {},
             plot_style=plot_style_raw,
             output_path=params.get("output_path"),

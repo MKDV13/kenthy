@@ -1,5 +1,8 @@
 import { Copy, Download, ImageDown, RotateCcw } from "lucide-react";
+import { useEffect } from "react";
 import { getBridge } from "../../core/bridge";
+import { EXPORT_FIGURE_EVENT } from "../../core/shortcuts";
+import { formatWorkbenchError } from "../../core/errors";
 import {
   PLOT_PALETTES,
   normalizePlotStyle,
@@ -81,7 +84,7 @@ export function IvInspectorView(_props: PluginViewProps) {
       await bridge.writeTextFile(target, csv);
       pushToast("success", `CSV exportado: ${target}`);
     } catch (err) {
-      pushToast("error", `Erro ao exportar CSV: ${err instanceof Error ? err.message : String(err)}`);
+      pushToast("error", `Erro ao exportar CSV: ${formatWorkbenchError(err)}`);
     }
   };
 
@@ -89,7 +92,7 @@ export function IvInspectorView(_props: PluginViewProps) {
     if (datasets.length === 0) return;
     const bridge = getBridge();
     if (!bridge.isNative()) {
-      pushToast("warning", "Exportação Matplotlib 300–600 DPI requer o sidecar Tauri ativo.");
+      pushToast("warning", "Exportação Matplotlib 150–600 DPI requer o sidecar Tauri ativo.");
       return;
     }
     const ext = plotStyle.format.toLowerCase();
@@ -100,6 +103,7 @@ export function IvInspectorView(_props: PluginViewProps) {
       hysteresis: "hysteresis",
       opv: "opv_combined",
     };
+
     const defaultName = `iv_dc_${config.plotMode}_${plotStyle.dpi}dpi.${ext}`;
     try {
       const target = await bridge.pickSaveFile(defaultName, [
@@ -146,9 +150,17 @@ export function IvInspectorView(_props: PluginViewProps) {
       });
       pushToast("success", `Figura ${plotStyle.format} (${plotStyle.dpi} DPI) salva.`);
     } catch (err) {
-      pushToast("error", `Erro ao exportar figura: ${err instanceof Error ? err.message : String(err)}`);
+      pushToast("error", `Erro ao exportar figura: ${formatWorkbenchError(err)}`);
     }
   };
+
+  useEffect(() => {
+    const handleExportRequest = () => {
+      void handleExportFigure();
+    };
+    window.addEventListener(EXPORT_FIGURE_EVENT, handleExportRequest);
+    return () => window.removeEventListener(EXPORT_FIGURE_EVENT, handleExportRequest);
+  });
 
   const activeLin = activeDs ? linearResults[activeDs.id] : undefined;
   const activeOpv = activeDs ? opvResults[activeDs.id] : undefined;
@@ -492,13 +504,14 @@ export function IvInspectorView(_props: PluginViewProps) {
             <select
               id="iv-dpi"
               className="iv-select"
-              value={plotStyle.dpi >= 600 ? 600 : 300}
+              value={plotStyle.dpi}
               onChange={(e) => {
-                const dpiVal: 300 | 600 = Number(e.target.value) === 600 ? 600 : 300;
+                const dpiVal = Number(e.target.value) as 150 | 300 | 600;
                 updatePlotStyle({ dpi: dpiVal });
                 updateCfg({ exportDpi: dpiVal });
               }}
             >
+              <option value={150}>150 DPI</option>
               <option value={300}>300 DPI</option>
               <option value={600}>600 DPI</option>
             </select>
@@ -559,6 +572,7 @@ export function IvInspectorView(_props: PluginViewProps) {
           className="btn btn-primary"
           onClick={() => void handleExportFigure()}
           disabled={datasets.length === 0}
+          title="Exportar figura em alta resolução (Ctrl+E)"
         >
           <ImageDown size={14} />
           <span>

@@ -472,6 +472,38 @@ def test_export_figures_valid_magic_bytes_and_no_figure_leak(tmp_path: Path) -> 
     assert after_figs == before_figs
 
 
+def test_export_action_rejects_unsupported_dpi() -> None:
+    from engine.plugins.iv_dc.plugin import handle_action
+    from engine.protocol import ErrorCode, RpcError
+
+    with pytest.raises(RpcError) as error:
+        handle_action(
+            "export_figure",
+            {
+                "series": [{"voltage": [0.0, 1.0], "current": [0.0, 1e-3]}],
+                "dpi": 200,
+            },
+            lambda *_args: None,
+            threading.Event(),
+        )
+    assert error.value.code == ErrorCode.INVALID_PARAMS
+
+
+def test_export_action_preloads_rendering_modules_before_worker_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from engine.plugins.iv_dc import plotting, plugin
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        plotting,
+        "prepare_plotting_dependencies",
+        lambda: calls.append(threading.current_thread().name),
+    )
+    plugin.prepare_action("export_figure")
+    assert calls == [threading.current_thread().name]
+
+
 def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
@@ -638,6 +670,48 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
         assert exp["plot_style"]["palette"] == "paul_tol"
         assert exp["plot_style"]["preset"] == "presentation"
         assert out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+        for fmt, suffix, signature in (
+            ("SVG", "svg", b"<svg"),
+            ("PDF", "pdf", b"%PDF-"),
+        ):
+            target = tmp_path / f"rpc_export.{suffix}"
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": f"exp-{fmt.lower()}",
+                    "method": "plugin.iv_dc.export_figure",
+                    "params": {
+                        "mode": "linear",
+                        "format": fmt,
+                        "dpi": 150,
+                        "output_path": str(target),
+                        "options": {"show_fit": False},
+                        "plot_style": {
+                            "preset": "presentation",
+                            "palette": "paul_tol",
+                            "dpi": 150,
+                            "format": fmt,
+                            "grid": True,
+                        },
+                        "series": [
+                            {
+                                "label": "OPV Demo",
+                                "voltage": s["voltage"].tolist(),
+                                "current": s["current"].tolist(),
+                                "outlier_mask": ds["outlier_mask"],
+                            }
+                        ],
+                    },
+                }
+            )
+            exported = recv_result(f"exp-{fmt.lower()}")
+            assert exported["plot_style"]["palette"] == "paul_tol"
+            content = target.read_bytes()
+            if fmt == "SVG":
+                assert signature in content
+            else:
+                assert content.startswith(signature)
 
         assert proc.stdin is not None
         proc.stdin.close()

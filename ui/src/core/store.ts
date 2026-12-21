@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { uiPluginRegistry } from "../plugins/registry";
 import { getBridge } from "./bridge";
+import { formatWorkbenchError } from "./errors";
 import type {
   ActiveTask,
   AppInfo,
@@ -104,10 +105,13 @@ export function normalizePlotStyle(raw?: Partial<GlobalPlotStyle> | null): Globa
     input.format === "PNG" || input.format === "SVG" || input.format === "PDF"
       ? input.format
       : base.format;
+  const dpi = input.dpi === 150 || input.dpi === 300 || input.dpi === 600
+    ? input.dpi
+    : base.dpi;
   return {
     preset: presetId,
     palette,
-    dpi: Math.round(clampFinite(input.dpi, base.dpi, 150, 1200)),
+    dpi,
     format,
     grid: typeof input.grid === "boolean" ? input.grid : base.grid,
     ticks_in: typeof input.ticks_in === "boolean" ? input.ticks_in : base.ticks_in,
@@ -152,10 +156,6 @@ function makeId(prefix: string): string {
 
 function cloneProject(project: KthProject): KthProject {
   return JSON.parse(JSON.stringify(project)) as KthProject;
-}
-
-function formatError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 let unlistenProgress: (() => void) | null = null;
@@ -244,6 +244,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setActiveView(viewId) {
+    const activePlugin = viewId === "workbench" ? null : viewId;
+    if (
+      get().activeViewId === viewId &&
+      get().project.active_plugin === activePlugin
+    ) {
+      return;
+    }
+    get().updateProject((draft) => ({
+      ...draft,
+      active_plugin: activePlugin,
+    }));
     set({ activeViewId: viewId });
   },
 
@@ -285,7 +296,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const appInfo = await bridge.getAppInfo();
       set({ appInfo });
     } catch (error) {
-      get().pushToast("error", `Falha ao obter metadados do app: ${formatError(error)}`);
+      get().pushToast("error", `Falha ao obter metadados do app: ${formatWorkbenchError(error)}`);
     }
 
     if (!bridge.isNative()) {
@@ -316,7 +327,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({
         engineStatus: "offline",
         engineLatencyMs: null,
-        engineError: formatError(error),
+        engineError: formatWorkbenchError(error),
       });
     }
   },
@@ -336,7 +347,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       await get().refreshPlugins();
       get().pushToast("success", "Motor Python reiniciado com sucesso.");
     } catch (error) {
-      const msg = formatError(error);
+      const msg = formatWorkbenchError(error);
       set({
         engineStatus: "offline",
         engineLatencyMs: null,
@@ -355,7 +366,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         pluginErrors: res.plugin_errors,
       });
     } catch (error) {
-      get().pushToast("warning", `Falha ao listar plugins: ${formatError(error)}`);
+      get().pushToast("warning", `Falha ao listar plugins: ${formatWorkbenchError(error)}`);
     }
   },
 
@@ -479,7 +490,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         (uiPluginRegistry.has(loaded.active_plugin) ||
           get().plugins.some((p) => p.id === loaded.active_plugin))
           ? loaded.active_plugin
-          : get().activeViewId;
+          : "workbench";
       set({
         project: loaded,
         projectPath: selected,
@@ -490,7 +501,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       get().pushToast("success", `Projeto aberto: ${loaded.name}`);
     } catch (error) {
-      get().pushToast("error", `Erro ao abrir projeto .kth: ${formatError(error)}`);
+      get().pushToast("error", `Erro ao abrir projeto .kenthy: ${formatWorkbenchError(error)}`);
     }
   },
 
@@ -504,7 +515,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-|-$/g, "");
-        targetPath = await bridge.pickSaveProjectPath(`${slug || "kenthy-project"}.kth`);
+        targetPath = await bridge.pickSaveProjectPath(`${slug || "kenthy-project"}.kenthy`);
       }
       if (!targetPath) {
         return;
@@ -521,7 +532,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       get().pushToast("success", `Projeto salvo em ${targetPath}`);
     } catch (error) {
-      get().pushToast("error", `Erro ao salvar projeto .kth: ${formatError(error)}`);
+      get().pushToast("error", `Erro ao salvar projeto .kenthy: ${formatWorkbenchError(error)}`);
     }
   },
 
@@ -560,7 +571,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       get().pushToast("success", "Teste de streaming concluído com sucesso.");
     } catch (error) {
-      const msg = formatError(error);
+      const msg = formatWorkbenchError(error);
       const cancelled = msg.includes("-32001") || msg.toLowerCase().includes("cancel");
       set((state) => {
         const remaining = { ...state.tasks };
@@ -603,7 +614,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       await bridge.cancelRequest(requestId);
     } catch (error) {
-      get().pushToast("error", `Falha ao enviar cancelamento: ${formatError(error)}`);
+      get().pushToast("error", `Falha ao enviar cancelamento: ${formatWorkbenchError(error)}`);
     }
   },
 
@@ -613,7 +624,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const dir = await bridge.openLogsDir();
       get().pushToast("info", `Pasta de logs aberta: ${dir}`);
     } catch (error) {
-      get().pushToast("error", `Não foi possível abrir pasta de logs: ${formatError(error)}`);
+      get().pushToast("error", `Não foi possível abrir pasta de logs: ${formatWorkbenchError(error)}`);
     }
   },
 }));

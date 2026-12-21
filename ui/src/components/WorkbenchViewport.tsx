@@ -5,7 +5,7 @@ import { uiPluginRegistry } from "../plugins/registry";
 const CORE_SCHEMAS = [
   { name: "schemas/rpc.schema.json", role: "Envelope JSON-RPC 2.0 NDJSON" },
   { name: "schemas/plugin.schema.json", role: "Manifesto declarativo de plugins" },
-  { name: "schemas/dataset.schema.json", role: "Dataset científico e projeto .kth" },
+  { name: "schemas/dataset.schema.json", role: "Dataset científico e projeto .kenthy" },
 ];
 
 function formatUptime(ms: number | undefined): string {

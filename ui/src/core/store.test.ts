@@ -111,6 +111,34 @@ describe("useWorkbenchStore", () => {
     expect(useWorkbenchStore.getState().project.name).toBe("Amostra B");
   });
 
+  it("persists the selected plugin view and resets it when opening a project without one", async () => {
+    useWorkbenchStore.getState().setActiveView("iv_dc");
+    expect(useWorkbenchStore.getState().project.active_plugin).toBe("iv_dc");
+    expect(useWorkbenchStore.getState().isDirty).toBe(true);
+
+    const { adapter } = makeMockBridge({
+      pickOpenProjectPath: async () => "C:\\tmp\\workbench.kenthy",
+      loadProjectFile: async () => createEmptyProject("Sem plugin ativo"),
+    });
+    setBridgeAdapter(adapter);
+    await useWorkbenchStore.getState().openProject();
+
+    expect(useWorkbenchStore.getState().activeViewId).toBe("workbench");
+    expect(useWorkbenchStore.getState().project.active_plugin).toBeNull();
+    expect(useWorkbenchStore.getState().isDirty).toBe(false);
+  });
+
+  it("stores and dismisses user-facing error notifications", () => {
+    const store = useWorkbenchStore.getState();
+    store.pushToast("error", "Projeto ausente ou incompatível.");
+    const toast = useWorkbenchStore.getState().toasts[0];
+    expect(toast?.level).toBe("error");
+    expect(toast?.message).toContain("incompatível");
+
+    store.dismissToast(toast!.id);
+    expect(useWorkbenchStore.getState().toasts).toHaveLength(0);
+  });
+
   it("initializes engine health and restarts cleanly", async () => {
     const { adapter } = makeMockBridge();
     setBridgeAdapter(adapter);
@@ -163,7 +191,7 @@ describe("useWorkbenchStore", () => {
     expect(useWorkbenchStore.getState().lastDemoOutcome?.status).toBe("cancelled");
   });
 
-  it("applies global plot style presets and updates with Undo/Redo and .kth compat", async () => {
+  it("applies global plot style presets and updates with Undo/Redo and .kenthy compat", async () => {
     const store = useWorkbenchStore.getState();
     store.applyPlotPreset("compact_paper");
     expect(useWorkbenchStore.getState().project.plot_style?.preset).toBe("compact_paper");
@@ -186,10 +214,14 @@ describe("useWorkbenchStore", () => {
     const legacy = createEmptyProject("Legado Fase 1");
     delete legacy.plot_style;
     const savedPayloads: Array<{ path: string; plotStyle: unknown }> = [];
+    let selectedSaveName: string | undefined;
     const { adapter } = makeMockBridge({
       pickOpenProjectPath: async () => "C:\\tmp\\legacy.kth",
       loadProjectFile: async () => legacy,
-      pickSaveProjectPath: async () => "C:\\tmp\\saved.kth",
+      pickSaveProjectPath: async (defaultName) => {
+        selectedSaveName = defaultName;
+        return "C:\\tmp\\saved.kenthy";
+      },
       saveProjectFile: async (path, proj) => {
         savedPayloads.push({ path, plotStyle: proj.plot_style });
       },
@@ -199,8 +231,9 @@ describe("useWorkbenchStore", () => {
     await useWorkbenchStore.getState().openProject();
     expect(useWorkbenchStore.getState().project.plot_style?.preset).toBe("origin_publication");
 
-    await useWorkbenchStore.getState().saveProject(false);
+    await useWorkbenchStore.getState().saveProject(true);
     expect(savedPayloads).toHaveLength(1);
     expect(savedPayloads[0]?.plotStyle).toBeDefined();
+    expect(selectedSaveName).toMatch(/\.kenthy$/);
   });
 });

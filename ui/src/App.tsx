@@ -7,6 +7,7 @@ import { PluginRail } from "./components/PluginRail";
 import { StatusBar } from "./components/StatusBar";
 import { Topbar } from "./components/Topbar";
 import { WorkbenchViewport } from "./components/WorkbenchViewport";
+import { EXPORT_FIGURE_EVENT, handleWorkbenchShortcut } from "./core/shortcuts";
 
 type DragTarget = "left" | "right" | null;
 
@@ -16,6 +17,7 @@ export function App() {
   const redo = useWorkbenchStore((s) => s.redo);
   const openProject = useWorkbenchStore((s) => s.openProject);
   const saveProject = useWorkbenchStore((s) => s.saveProject);
+  const pushToast = useWorkbenchStore((s) => s.pushToast);
   const leftWidth = useWorkbenchStore((s) => s.leftWidth);
   const rightWidth = useWorkbenchStore((s) => s.rightWidth);
   const setPanelWidths = useWorkbenchStore((s) => s.setPanelWidths);
@@ -34,44 +36,30 @@ export function App() {
   }, [initialize]);
 
   useEffect(() => {
-    const isEditableTarget = (target: EventTarget | null): boolean => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tag = target.tagName.toLowerCase();
-      return (
-        tag === "input" ||
-        tag === "textarea" ||
-        tag === "select" ||
-        target.isContentEditable
-      );
-    };
-
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-      const key = event.key.toLowerCase();
-      if (key === "s") {
-        event.preventDefault();
-        void saveProject(false);
-        return;
-      }
-      if (key === "o") {
-        event.preventDefault();
-        void openProject();
-        return;
-      }
-      if (isEditableTarget(event.target)) {
-        return;
-      }
-      if (key === "z" && !event.shiftKey) {
-        event.preventDefault();
-        undo();
-      } else if (key === "y" || (key === "z" && event.shiftKey)) {
-        event.preventDefault();
-        redo();
-      }
+      handleWorkbenchShortcut(event, {
+        save: () => void saveProject(false),
+        open: () => void openProject(),
+        exportFigure: () => {
+          if (useWorkbenchStore.getState().activeViewId !== "iv_dc") {
+            pushToast("warning", "Ctrl+E está disponível na ferramenta de curvas I×V.");
+            return;
+          }
+          window.dispatchEvent(new Event(EXPORT_FIGURE_EVENT));
+        },
+        undo,
+        redo,
+        escape: () => {
+          const latestToast = useWorkbenchStore.getState().toasts.at(-1);
+          if (!latestToast) return false;
+          dismissToast(latestToast.id);
+          return true;
+        },
+      });
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, openProject, saveProject]);
+  }, [undo, redo, openProject, saveProject, dismissToast]);
 
   useEffect(() => {
     if (!dragTarget) return;
@@ -130,7 +118,11 @@ export function App() {
       {toasts.length > 0 && (
         <div className="toast-stack" aria-live="polite">
           {toasts.map((toast) => (
-            <div key={toast.id} className={`toast ${toast.level}`}>
+            <div
+              key={toast.id}
+              className={`toast ${toast.level}`}
+              role={toast.level === "error" ? "alert" : "status"}
+            >
               <span>{toast.message}</span>
               <button
                 type="button"

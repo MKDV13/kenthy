@@ -73,11 +73,12 @@ export interface ScientificDataset {
 export type PlotPresetId = "origin_publication" | "presentation" | "compact_paper";
 export type PlotPaletteId = "okabe_ito" | "paul_tol" | "classic_lab";
 export type PlotExportFormat = "PNG" | "SVG" | "PDF";
+export type PlotExportDpi = 150 | 300 | 600;
 
 export interface GlobalPlotStyle {
   preset: PlotPresetId;
   palette: PlotPaletteId;
-  dpi: number;
+  dpi: PlotExportDpi;
   format: PlotExportFormat;
   grid: boolean;
   ticks_in: boolean;

@@ -19,7 +19,7 @@ describe("iv_dc plugin", () => {
     expect(uiPluginRegistry.get("iv_dc")?.fallbackManifest?.order).toBe(10);
   });
 
-  it("persists datasets, outlier masks, brush window, and params inside .kth state with Undo/Redo", () => {
+  it("persists datasets, style overrides, and inspector state in the project archive", () => {
     const ds = parseCsvPreview("P3HT.csv", buildDemoOhmicCsv());
     const store = useWorkbenchStore.getState();
 
@@ -30,8 +30,20 @@ describe("iv_dc plugin", () => {
         vMax: 1.0,
         areaCm2: 0.25,
         activeDatasetId: ds.id,
+        seriesStyles: {
+          [ds.id]: { color: "#123456", visible: false, label: "Amostra de controle" },
+        },
       });
-      return { ...next, datasets: [...next.datasets, ds] };
+      return {
+        ...next,
+        plot_style: {
+          ...next.plot_style!,
+          preset: "presentation",
+          palette: "classic_lab",
+          grid: true,
+        },
+        datasets: [...next.datasets, ds],
+      };
     });
 
     // Mask point #19 (the outlier)
@@ -52,6 +64,14 @@ describe("iv_dc plugin", () => {
     expect(cfg.vMin).toBe(-1.0);
     expect(cfg.vMax).toBe(1.0);
     expect(cfg.areaCm2).toBe(0.25);
+    expect(cfg.seriesStyles[ds.id]).toEqual({
+      color: "#123456",
+      visible: false,
+      label: "Amostra de controle",
+    });
+    expect(reloaded.plot_style.preset).toBe("presentation");
+    expect(reloaded.plot_style.palette).toBe("classic_lab");
+    expect(reloaded.plot_style.grid).toBe(true);
     expect(getIvDatasets(reloaded)[0]?.outlier_mask[19]).toBe(true);
 
     // Undo restores unmasked outlier

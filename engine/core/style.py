@@ -14,6 +14,7 @@ from typing import Any
 DEFAULT_PRESET = "origin_publication"
 DEFAULT_PALETTE = "okabe_ito"
 SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("PNG", "SVG", "PDF")
+SUPPORTED_EXPORT_DPI: tuple[int, ...] = (150, 300, 600)
 
 PLOT_PALETTES: dict[str, tuple[str, ...]] = {
     "okabe_ito": (
@@ -143,7 +144,7 @@ def _coerce_dpi(raw: Any, default: int) -> int:
         if not math.isfinite(parsed):
             return default
         val = int(round(parsed))
-    return int(max(150, min(1200, val)))
+    return val if val in SUPPORTED_EXPORT_DPI else default
 
 
 def normalize_plot_style(raw: Mapping[str, Any] | None = None) -> dict[str, Any]:

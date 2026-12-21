@@ -9,11 +9,19 @@ Always uses the headless ``Agg`` backend and strictly closes every figure in
 from __future__ import annotations
 
 import base64
+import importlib
 import io
+import os
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from engine.core.style import apply_origin_style, get_palette_colors, normalize_plot_style
+from engine.core.style import (
+    SUPPORTED_EXPORT_DPI,
+    apply_origin_style,
+    get_palette_colors,
+    normalize_plot_style,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -37,6 +45,40 @@ def _load_matplotlib() -> tuple[Any, Any]:
     from matplotlib.patches import Rectangle  # noqa: PLC0415
 
     return plt, Rectangle
+
+
+def prepare_plotting_dependencies() -> None:
+    """Load worker-facing rendering dependencies before RPC worker dispatch."""
+    importlib.import_module("numpy")
+    _load_matplotlib()
+
+
+def _atomic_write_new(target: Path, content: bytes) -> None:
+    if not target.parent.is_dir():
+        raise ValueError(f"O diretório de destino não existe: {target.parent}")
+    if target.exists():
+        raise FileExistsError(f"O arquivo de destino já existe: {target}")
+
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=target.parent,
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name == "nt":
+            # Windows rename is atomic within one directory and refuses to replace
+            # an existing destination.
+            os.rename(temp_path, target)
+        else:
+            # POSIX rename replaces existing files, so use an atomic no-clobber link.
+            os.link(temp_path, target)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _scale_current_label(current_unit: str, area_cm2: float | None) -> tuple[float, str]:
@@ -383,19 +425,48 @@ def render_iv_figure(
         raise ValueError(f"Modo de figura inválido: '{mode}'. Suportados: {sorted(SUPPORTED_MODES)}.")
 
     opts = dict(options or {})
-    merged_style: dict[str, Any] = dict(plot_style) if isinstance(plot_style, dict) else {}
+    style_input: dict[str, Any] = dict(plot_style) if isinstance(plot_style, dict) else {}
+    merged_style = dict(style_input)
     if plot_style is None and "grid" in opts:
         merged_style["grid"] = bool(opts["grid"])
-    if fmt is not None:
-        merged_style["format"] = fmt
-    if dpi is not None:
-        merged_style["dpi"] = dpi
+    requested_format = fmt if fmt is not None else style_input.get("format")
+    if requested_format is not None:
+        fmt_upper = str(requested_format).strip().upper()
+        if fmt_upper not in SUPPORTED_FORMATS:
+            raise ValueError(
+                f"Formato inválido: '{fmt_upper}'. Suportados: {sorted(SUPPORTED_FORMATS)}."
+            )
+        merged_style["format"] = fmt_upper
+
+    requested_dpi = dpi if dpi is not None else style_input.get("dpi")
+    if requested_dpi is not None:
+        if isinstance(requested_dpi, bool) or not isinstance(requested_dpi, int):
+            raise ValueError("DPI deve ser um inteiro entre 150, 300 ou 600.")
+        if requested_dpi not in SUPPORTED_EXPORT_DPI:
+            raise ValueError("DPI inválido. Valores suportados: 150, 300 ou 600.")
+        merged_style["dpi"] = requested_dpi
 
     style = normalize_plot_style(merged_style)
     fmt_upper = str(style["format"]).strip().upper()
     if fmt_upper not in SUPPORTED_FORMATS:
         raise ValueError(f"Formato inválido: '{fmt_upper}'. Suportados: {sorted(SUPPORTED_FORMATS)}.")
     dpi_val = int(style["dpi"])
+    if dpi_val not in SUPPORTED_EXPORT_DPI:
+        raise ValueError("DPI inválido. Valores suportados: 150, 300 ou 600.")
+    target: Path | None = None
+    if output_path is not None:
+        if not str(output_path).strip():
+            raise ValueError("O caminho de exportação não pode estar vazio.")
+        target = Path(str(output_path))
+        expected_suffix = f".{fmt_upper.lower()}"
+        if target.suffix.lower() != expected_suffix:
+            raise ValueError(
+                f"A extensão do arquivo deve corresponder ao formato {fmt_upper} ({expected_suffix})."
+            )
+        if not target.parent.is_dir():
+            raise ValueError(f"O diretório de destino não existe: {target.parent}")
+        if target.exists():
+            raise FileExistsError(f"O arquivo de destino já existe: {target}")
     palette = get_palette_colors(style)
     fig_w = float(style["figure_width_in"])
     fig_h = float(style["figure_height_in"])
@@ -468,10 +539,8 @@ def render_iv_figure(
             plt.close(fig)
 
     saved_path: str | None = None
-    if output_path is not None and str(output_path).strip():
-        target = Path(str(output_path))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(raw_bytes)
+    if target is not None:
+        _atomic_write_new(target, raw_bytes)
         saved_path = str(target)
 
     payload: dict[str, Any] = {

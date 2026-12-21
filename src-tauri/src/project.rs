@@ -251,9 +251,9 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_and_overwrites_kth_file_atomically() {
+    fn round_trips_and_overwrites_kenthy_file_atomically() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("experiment.kth");
+        let path = dir.path().join("experiment.kenthy");
 
         let original = sample_project("Experiment A");
         save_kth_file(&path, &original).expect("save original");
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn rejects_non_finite_values() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("nan.kth");
+        let path = dir.path().join("nan.kenthy");
         let mut proj = sample_project("NaN Test");
         proj.datasets[0].series[0].values[1] = f64::NAN;
 
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn rejects_corrupt_zip() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("corrupt.kth");
+        let path = dir.path().join("corrupt.kenthy");
         fs::write(&path, b"not a zip archive").expect("write junk");
 
         assert!(load_kth_file(&path).is_err());
@@ -290,9 +290,26 @@ mod tests {
     #[test]
     fn round_trips_plot_style_and_keeps_phase1_compat() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("styled.kth");
+        let path = dir.path().join("styled.kenthy");
 
         let mut styled = sample_project("Styled Project");
+        styled.active_plugin = Some("iv_dc".to_string());
+        styled.workspace_state = json!({
+            "active_view": "iv_dc",
+            "iv_dc": {
+                "analysisMode": "opv",
+                "activeDatasetId": "ds-1",
+                "seriesStyles": {
+                    "ds-1": {
+                        "color": "#0072B2",
+                        "visible": false,
+                        "label": "Control"
+                    }
+                },
+                "vMin": -0.5,
+                "vMax": 1.2
+            }
+        });
         styled.plot_style = Some(json!({
             "preset": "compact_paper",
             "palette": "paul_tol",
@@ -304,6 +321,9 @@ mod tests {
         save_kth_file(&path, &styled).expect("save styled");
         let loaded = load_kth_file(&path).expect("load styled");
         assert_eq!(loaded.plot_style, styled.plot_style);
+        assert_eq!(loaded.active_plugin, styled.active_plugin);
+        assert_eq!(loaded.workspace_state, styled.workspace_state);
+        assert_eq!(loaded.datasets, styled.datasets);
 
         // Phase 1 JSON without plot_style must still deserialize cleanly.
         let legacy_json = r#"{
@@ -319,5 +339,33 @@ mod tests {
         let legacy: KthProject = serde_json::from_str(legacy_json).expect("deserialize legacy");
         assert!(legacy.plot_style.is_none());
         validate_project(&legacy).expect("legacy must validate");
+    }
+
+    #[test]
+    fn rejects_incomplete_project_archive_and_unsupported_version() {
+        let dir = TempDir::new().expect("tempdir");
+        assert!(matches!(
+            load_kth_file(&dir.path().join("missing.kenthy")),
+            Err(ProjectError::Io(_))
+        ));
+        let path = dir.path().join("incomplete.kenthy");
+        let file = File::create(&path).expect("create archive");
+        let mut archive = ZipWriter::new(file);
+        archive
+            .start_file("project.json", SimpleFileOptions::default())
+            .expect("start project entry");
+        archive
+            .write_all(br#"{"name":"incomplete"}"#)
+            .expect("write incomplete project");
+        archive.finish().expect("finish archive");
+        assert!(matches!(
+            load_kth_file(&path),
+            Err(ProjectError::Json(_))
+        ));
+
+        let mut incompatible = sample_project("Future");
+        incompatible.schema_version = "2.0.0".to_string();
+        let err = validate_project(&incompatible).expect_err("reject future schema");
+        assert!(matches!(err, ProjectError::Validation(_)));
     }
 }

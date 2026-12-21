@@ -62,7 +62,7 @@ export function Topbar() {
           className="btn"
           type="button"
           onClick={() => void openProject()}
-          title="Abrir projeto .kth (Ctrl+O)"
+          title="Abrir projeto .kenthy (Ctrl+O)"
         >
           <FolderOpen size={14} />
           <span>Abrir</span>
@@ -71,10 +71,10 @@ export function Topbar() {
           className="btn"
           type="button"
           onClick={() => void saveProject(false)}
-          title="Salvar projeto .kth (Ctrl+S)"
+          title="Salvar projeto .kenthy (Ctrl+S)"
         >
           <Save size={14} />
-          <span>Salvar .kth</span>
+          <span>Salvar .kenthy</span>
         </button>
 
         <div className="divider-v" />

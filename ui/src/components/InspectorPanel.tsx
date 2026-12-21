@@ -124,9 +124,10 @@ export function InspectorPanel({ width }: InspectorPanelProps) {
                 <select
                   id="global-plot-dpi"
                   className="inspector-select"
-                  value={plotStyle.dpi >= 600 ? 600 : 300}
-                  onChange={(e) => updatePlotStyle({ dpi: Number(e.target.value) === 600 ? 600 : 300 })}
+                  value={plotStyle.dpi}
+                  onChange={(e) => updatePlotStyle({ dpi: Number(e.target.value) as 150 | 300 | 600 })}
                 >
+                  <option value={150}>150 DPI</option>
                   <option value={300}>300 DPI</option>
                   <option value={600}>600 DPI</option>
                 </select>
@@ -168,7 +169,7 @@ export function InspectorPanel({ width }: InspectorPanelProps) {
         </div>
 
         <div>
-          <div className="inspector-section-title">Arquivo .kth</div>
+          <div className="inspector-section-title">Arquivo .kenthy</div>
           <div className="kv-list">
             <div className="kv-row">
               <span className="kv-key">Caminho</span>
