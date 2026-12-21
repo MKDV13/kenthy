@@ -34,10 +34,19 @@ Kenthy is a desktop scientific workbench for Materials Science built with:
    - Work in focused, reviewable batches/phases without pulling unrelated scientific physics or dependencies ahead of schedule.
    - Never commit `.venv/`, `ui/node_modules/`, `ui/dist/`, `src-tauri/target/`, logs, or temporary `.kth` files. Keep `ui/package-lock.json` and `src-tauri/Cargo.lock` tracked.
 
+## Operational Skills & Quality Gates
+
+- Plugin workflow (3 mandatory stops): `.agent/skills/kenthy-plugin-builder/SKILL.md`
+- Anti-slop quality floor: `.agent/skills/kenthy-plugin-builder/references/piso-qualidade.md`
+- Pre-merge / pre-release checklist: `.agent/skills/kenthy-release-check/SKILL.md`
+- Static plugin auditor: `scripts/audit_plugin.py`
+- Numerical oracle comparator: `scripts/oracle_compare.py`
+
 ## Windows (CMD) Validation Commands
 
 ```cmd
-.venv\Scripts\ruff.exe check engine tests
+.venv\Scripts\python.exe scripts\audit_plugin.py
+.venv\Scripts\ruff.exe check engine scripts tests
 .venv\Scripts\python.exe -m pytest tests -q
 npm --prefix ui run typecheck
 npm --prefix ui test
