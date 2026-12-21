@@ -203,3 +203,23 @@ class PluginRegistry:
                 f"Plugin '{plugin_id}.{action}' must return a JSON object (dict)",
             )
         return result
+
+    def prepare_dispatch(self, plugin_id: str, action: str) -> None:
+        """Run an optional plugin preparation hook before worker-thread dispatch."""
+        plugin = self._plugins.get(plugin_id)
+        if plugin is None:
+            raise RpcError(
+                ErrorCode.PLUGIN_NOT_FOUND,
+                f"Plugin '{plugin_id}' is not loaded",
+            )
+
+        declared_actions = {item["name"] for item in plugin.manifest["actions"]}
+        if action not in declared_actions:
+            raise RpcError(
+                ErrorCode.METHOD_NOT_FOUND,
+                f"Plugin '{plugin_id}' does not declare action '{action}'",
+            )
+
+        prepare_action = getattr(plugin.module, "prepare_action", None)
+        if callable(prepare_action):
+            prepare_action(action)

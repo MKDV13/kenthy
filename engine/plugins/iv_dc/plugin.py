@@ -23,6 +23,14 @@ logger = logging.getLogger("kenthy.plugins.iv_dc")
 ProgressEmitter = Callable[[float, str, str | None], None]
 
 
+def prepare_action(action: str) -> None:
+    """Load parser dependencies on the RPC reader thread before worker dispatch."""
+    if action == "parse_files":
+        from engine.plugins.iv_dc.parser import prepare_parse_dependencies  # noqa: PLC0415
+
+        prepare_parse_dependencies()
+
+
 def _sanitize_json_numbers(value: Any) -> Any:
     """Guarantee zero NaN/Infinity values anywhere in the returned payload."""
     if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
