@@ -86,6 +86,26 @@ class RpcServer:
                     self._handle_cancel_sync(request_id, params)
                     continue
 
+                parts = method.split(".")
+                if method.startswith("plugin.") and len(parts) == 3 and parts[1] and parts[2]:
+                    try:
+                        self._registry.prepare_dispatch(parts[1], parts[2])
+                    except RpcError as exc:
+                        self._writer.write_error(
+                            request_id, exc.code, exc.message, data=exc.data
+                        )
+                        continue
+                    except Exception as exc:
+                        logger.exception(
+                            "Failed to prepare plugin action '%s' (id=%r)",
+                            method,
+                            request_id,
+                        )
+                        self._writer.write_error(
+                            request_id, ErrorCode.PLUGIN_ERROR, str(exc)
+                        )
+                        continue
+
                 cancel_event = threading.Event()
                 with self._active_lock:
                     self._active_cancels[request_id] = cancel_event

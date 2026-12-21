@@ -10,9 +10,12 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue
 import struct
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -483,6 +486,25 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
         encoding="utf-8",
         env=env,
     )
+    stdout_lines: list[str] = []
+    stderr_chunks: list[str] = []
+    frames: queue.Queue[str | None] = queue.Queue()
+
+    def read_stdout() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            stdout_lines.append(line)
+            frames.put(line)
+        frames.put(None)
+
+    def read_stderr() -> None:
+        assert proc.stderr is not None
+        stderr_chunks.append(proc.stderr.read())
+
+    stdout_reader = threading.Thread(target=read_stdout, daemon=True)
+    stderr_reader = threading.Thread(target=read_stderr, daemon=True)
+    stdout_reader.start()
+    stderr_reader.start()
 
     def send(obj: dict[str, Any]) -> None:
         assert proc.stdin is not None
@@ -490,18 +512,34 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
         proc.stdin.flush()
 
     def recv_result(req_id: str) -> dict[str, Any]:
-        assert proc.stdout is not None
-        for _ in range(30):
-            raw = proc.stdout.readline()
-            assert raw, "Unexpected EOF from rpc_server stdout"
+        deadline = time.monotonic() + 18
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(
+                    f"Timed out waiting for {req_id}; returncode={proc.poll()}; "
+                    f"stdout={''.join(stdout_lines)!r}; stderr={''.join(stderr_chunks)!r}"
+                )
+            try:
+                raw = frames.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise AssertionError(
+                    f"Timed out waiting for {req_id}; returncode={proc.poll()}; "
+                    f"stdout={''.join(stdout_lines)!r}; stderr={''.join(stderr_chunks)!r}"
+                ) from exc
+            if raw is None:
+                raise AssertionError(
+                    f"Unexpected EOF waiting for {req_id}; returncode={proc.poll()}; "
+                    f"stdout={''.join(stdout_lines)!r}; stderr={''.join(stderr_chunks)!r}"
+                )
             assert "NaN" not in raw and "Infinity" not in raw, f"Non-finite token in frame: {raw}"
             frame = json.loads(raw)
             RPC_VALIDATOR.validate(frame)
             if frame.get("id") == req_id:
                 assert "result" in frame, f"RPC error for {req_id}: {frame}"
                 return frame["result"]
-        raise AssertionError(f"Timed out waiting for {req_id}")
 
+    failure: Exception | None = None
     try:
         send({"jsonrpc": "2.0", "id": "list", "method": "system.list_plugins"})
         listed = recv_result("list")
@@ -604,7 +642,22 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
         assert proc.stdin is not None
         proc.stdin.close()
         assert proc.wait(timeout=5) == 0
+    except Exception as exc:
+        failure = exc
     finally:
+        if proc.stdin is not None and not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        stdout_reader.join(timeout=2)
+        stderr_reader.join(timeout=2)
+
+    if failure is not None:
+        raise AssertionError(
+            f"{failure}\nRPC stdout: {''.join(stdout_lines)!r}\n"
+            f"RPC stderr: {''.join(stderr_chunks)!r}"
+        ) from failure

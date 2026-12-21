@@ -7,6 +7,7 @@ and strict JSON-safe output compatible with ``schemas/dataset.schema.json``.
 from __future__ import annotations
 
 import csv
+import importlib
 import io
 import logging
 import math
@@ -1274,6 +1275,12 @@ def _select_columns(table: ParsedTable, options: ParseOptions) -> tuple[str, str
             f"Não foi possível identificar colunas distintas de Tensão e Corrente. Disponíveis: {available}."
         )
     return str(col_v), str(col_i), (str(col_t) if col_t else None)
+
+
+def prepare_parse_dependencies() -> None:
+    """Load native parsing dependencies before dispatching parsing to a worker."""
+    importlib.import_module("numpy")
+    importlib.import_module("pandas")
 
 
 def parse_iv_bytes(
