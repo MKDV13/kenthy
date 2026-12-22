@@ -22,7 +22,7 @@ describe("eis plugin", () => {
     expect(uiPluginRegistry.has("eis")).toBe(true);
     expect(uiPluginRegistry.get("eis")?.fallbackManifest).toEqual(EIS_MANIFEST);
     expect(EIS_MANIFEST.order).toBe(40);
-    expect(EIS_MANIFEST.extensions).toEqual([".csv", ".txt", ".dat", ".tsv"]);
+    expect(EIS_MANIFEST.extensions).toEqual([".csv", ".txt", ".dat", ".tsv", ".xls", ".asc"]);
     expect(EIS_MANIFEST.actions.map((action) => action.name)).toEqual([
       "parse_files",
       "analyze_spectrum",
@@ -40,7 +40,7 @@ describe("eis plugin", () => {
       createElement(EisMainView, { manifest: EIS_MANIFEST }),
     );
     expect(markup).toContain('aria-label="Impedância EIS"');
-    expect(markup).toContain("Importe espectros .csv, .txt, .dat ou .tsv pelo Explorador.");
+    expect(markup).toContain("Importe espectros .csv, .txt, .dat, .tsv, .xls ou .asc pelo Explorador.");
   });
 
   it("renders Nyquist and Bode axes with physical units", () => {
@@ -101,5 +101,12 @@ describe("eis plugin", () => {
       phase: [-14, -15, -14],
     });
     expect(getEisValues({ ...dataset, series: dataset.series.slice(0, 2) })).toBeNull();
+  });
+
+  it("routes all declared EIS extensions to eis when active", async () => {
+    const { resolvePluginForFile } = await import("../../core/store");
+    for (const ext of [".csv", ".txt", ".dat", ".tsv", ".xls", ".asc"]) {
+      expect(resolvePluginForFile(`espectro${ext}`, [EIS_MANIFEST], "eis")?.id).toBe("eis");
+    }
   });
 });

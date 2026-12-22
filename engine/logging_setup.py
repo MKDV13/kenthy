@@ -18,7 +18,7 @@ LOG_FORMAT = "%(asctime)s [%(levelname)s] [%(threadName)s] %(name)s: %(message)s
 MAX_LOG_BYTES = 1_048_576  # 1 MiB
 BACKUP_COUNT = 3
 _MANAGED_ATTR = "_kenthy_managed"
-_DEFAULT_IDENTIFIER = "dev.kenthy.app"
+_DEFAULT_IDENTIFIER = "dev.kenthy.workbench"
 
 
 def resolve_data_dir(data_dir: Path | str | None = None) -> Path:

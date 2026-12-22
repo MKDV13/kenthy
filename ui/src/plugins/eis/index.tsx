@@ -66,7 +66,7 @@ export function EisMainView({ manifest }: PluginViewProps) {
     return (
       <div aria-label={manifest.name} className="section-card" style={{ margin: 16 }}>
         <h2 className="section-title">{manifest.name}</h2>
-        <p className="empty-hint">Importe espectros .csv, .txt, .dat ou .tsv pelo Explorador.</p>
+        <p className="empty-hint">Importe espectros .csv, .txt, .dat, .tsv, .xls ou .asc pelo Explorador.</p>
       </div>
     );
   }

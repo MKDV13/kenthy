@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Kenthy",
   "version": "0.1.0",
-  "identifier": "dev.kenthy.app",
+  "identifier": "dev.kenthy.workbench",
   "build": {
     "devUrl": "http://localhost:1420",
     "frontendDist": "../ui/dist",
@@ -11,7 +11,7 @@
       "cwd": ".."
     },
     "beforeBuildCommand": {
-      "script": "npm --prefix ui run build",
+      "script": "node scripts/stop_residual_processes.mjs && npm --prefix ui run build",
       "cwd": ".."
     }
   },
@@ -34,7 +34,7 @@
   },
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "targets": "all",
     "externalBin": ["binaries/kenthy-engine"],
     "resources": {

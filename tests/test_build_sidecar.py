@@ -73,3 +73,13 @@ def test_tauri_resource_plugins_match_runtime_catalog() -> None:
         for source, destination in resources.items()
         if source.startswith("../engine/plugins/")
     } == expected
+
+
+def test_tauri_config_and_release_signing_invariants() -> None:
+    config = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+    assert config["bundle"]["createUpdaterArtifacts"] is False
+    assert not config["identifier"].endswith(".app")
+
+    release_workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "TAURI_SIGNING_PRIVATE_KEY" in release_workflow
+    assert "createUpdaterArtifacts = $true" in release_workflow

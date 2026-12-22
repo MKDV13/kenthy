@@ -88,6 +88,51 @@ def _arguments(target: str) -> list[str]:
     return arguments
 
 
+def _stop_residual_sidecar_processes(target_dir: Path) -> None:
+    """Stop residual Kenthy/sidecar processes launched from ``src-tauri/`` on Windows."""
+    if sys.platform != "win32":
+        return
+    prefix = str(target_dir.resolve()).rstrip("\\/") + "\\"
+    escaped_prefix = prefix.replace("'", "''")
+    ps_script = (
+        "$ErrorActionPreference = 'Stop'; "
+        f"$prefix = '{escaped_prefix}'.ToLowerInvariant(); "
+        "$procs = Get-CimInstance Win32_Process | Where-Object { "
+        "$_.ExecutablePath -and "
+        "$_.ExecutablePath.ToLowerInvariant().StartsWith($prefix) -and "
+        "($_.Name -ieq 'kenthy.exe' -or $_.Name -ilike 'kenthy-engine*.exe') "
+        "}; "
+        "if ($procs) { "
+        "foreach ($p in $procs) { "
+        "Write-Output \"Stopping residual process $($p.Name) (pid=$($p.ProcessId))\"; "
+        "Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue "
+        "}; "
+        "$deadline = (Get-Date).AddSeconds(3); "
+        "while ((Get-Date) -lt $deadline) { "
+        "$alive = $procs | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }; "
+        "if (-not $alive) { break }; "
+        "Start-Sleep -Milliseconds 100 "
+        "} "
+        "}"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.stdout.strip():
+            print(result.stdout.strip(), file=sys.stderr)
+        if result.returncode != 0 and result.stderr.strip():
+            print(
+                f"Warning: could not inspect residual processes: {result.stderr.strip()}",
+                file=sys.stderr,
+            )
+    except OSError as exc:
+        print(f"Warning: could not run residual process check: {exc}", file=sys.stderr)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -103,12 +148,18 @@ def main() -> int:
     except ImportError as exc:
         parser.error(f"PyInstaller is required to build the sidecar: {exc}")
 
+    _stop_residual_sidecar_processes(ROOT / "src-tauri")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT / "build" / "pyinstaller").mkdir(parents=True, exist_ok=True)
-    PyInstaller.__main__.run(_arguments(target))
     executable = OUTPUT_DIR / f"kenthy-engine-{target}{'.exe' if sys.platform == 'win32' else ''}"
-    if not executable.is_file():
-        raise FileNotFoundError(f"PyInstaller did not produce the expected sidecar: {executable}")
+    try:
+        PyInstaller.__main__.run(_arguments(target))
+        if not executable.is_file():
+            raise FileNotFoundError(f"PyInstaller did not produce the expected sidecar: {executable}")
+    except PermissionError as exc:
+        raise RuntimeError(
+            f"Sidecar file is locked by another process (close Kenthy/kenthy-engine and retry): {executable}"
+        ) from exc
     print(f"Built sidecar: {executable}")
     return 0
 

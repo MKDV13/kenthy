@@ -30,7 +30,7 @@ use windows_sys::Win32::System::JobObjects::{
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const SHUTDOWN_GRACE_MS: u64 = 1_500;
+const SHUTDOWN_GRACE_MS: u64 = 10_000;
 const DEFAULT_CALL_TIMEOUT_MS: u64 = 15_000;
 const SIDECAR_BOOT_TIMEOUT_MS: u64 = 120_000;
 

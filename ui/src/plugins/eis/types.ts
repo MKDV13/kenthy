@@ -36,7 +36,7 @@ export const EIS_MANIFEST: PluginManifest = {
   order: 40,
   description:
     "Importação, análise e visualização de espectroscopia de impedância eletroquímica em Nyquist e Bode.",
-  extensions: [".csv", ".txt", ".dat", ".tsv"],
+  extensions: [".csv", ".txt", ".dat", ".tsv", ".xls", ".asc"],
   actions: [
     {
       name: "parse_files",

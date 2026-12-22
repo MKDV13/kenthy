@@ -272,7 +272,12 @@ fn shutdown_sidecar(app_handle: &AppHandle) {
 }
 
 #[tauri::command]
-fn confirm_close_window(app: AppHandle) {
+async fn confirm_close_window(app: AppHandle) {
+    let app_for_shutdown = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        shutdown_sidecar(&app_for_shutdown);
+    })
+    .await;
     app.exit(0);
 }
 
@@ -285,7 +290,7 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("dev.kenthy.app"));
+                .unwrap_or_else(|_| std::env::temp_dir().join("dev.kenthy.workbench"));
             let logs_dir = logging::init_logging(&data_dir);
 
             let app_handle = app.handle().clone();
@@ -326,6 +331,8 @@ pub fn run() {
                                 "window",
                                 &format!("Failed to notify UI about close request: {err}"),
                             );
+                            shutdown_sidecar(window.app_handle());
+                            window.app_handle().exit(0);
                         }
                     }
                     WindowEvent::Destroyed => shutdown_sidecar(window.app_handle()),

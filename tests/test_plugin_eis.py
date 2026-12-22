@@ -149,3 +149,163 @@ def test_plugin_imports_do_not_load_scientific_or_plotting_dependencies() -> Non
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_parser_handles_long_preamble_and_whitespace_headers(tmp_path: Path) -> None:
+    preamble = "".join(f"# meta_{i}: sample, note, calibration\n" for i in range(180))
+    assert len(preamble) > 5000
+    body = (
+        "Freq (Hz)   Z' (Ohm)   \u2212Z'' (Ohm)\n"
+        "1.0   12.0   3.0\n"
+        "10.0   7.0   2.0\n"
+        "100.0   4.0   1.0\n"
+    )
+    path = tmp_path / "long_header.asc"
+    path.write_text(preamble + body, encoding="utf-8")
+    parsed = handle_action(
+        "parse_files",
+        {"files": [{"name": path.name, "path": str(path)}]},
+        _emit,
+        threading.Event(),
+    )
+    series = {item["name"]: item["values"] for item in parsed["datasets"][0]["series"]}
+    assert series["frequency"] == pytest.approx([1.0, 10.0, 100.0])
+    assert series["z_real"] == pytest.approx([12.0, 7.0, 4.0])
+    assert series["z_imag"] == pytest.approx([-3.0, -2.0, -1.0])
+
+
+def test_parser_handles_ch_instruments_and_two_row_gamry_headers() -> None:
+    chi = (
+        'Freq/Hz, Z\'/ohm, Z"/ohm, Z/ohm, Phase/deg\n'
+        "1.0, 12.0, -3.0, 12.369, -14.036\n"
+        "10.0, 7.0, -2.0, 7.280, -15.945\n"
+        "100.0, 4.0, -1.0, 4.123, -14.036\n"
+    ).encode("utf-8")
+    ds_chi = parse_eis_bytes(chi, "chi.txt")
+    chi_series = {item["name"]: item["values"] for item in ds_chi["series"]}
+    assert chi_series["z_imag"] == pytest.approx([-3.0, -2.0, -1.0])
+
+    gamry = (
+        "# Z_re\t-Im(Z)\tFreq\tPhase\n"
+        "kOhm\tkOhm\tkHz\tdeg\n"
+        "1,0\t0,5\t0,1\t-26,565\n"
+        "0,8\t0,2\t1,0\t-14,036\n"
+        "0,5\t0,1\t10,0\t-11,310\n"
+    ).encode("utf-8")
+    ds_gamry = parse_eis_bytes(gamry, "gamry.dat")
+    gamry_series = {item["name"]: item["values"] for item in ds_gamry["series"]}
+    assert gamry_series["frequency"] == pytest.approx([100.0, 1000.0, 10000.0])
+    assert gamry_series["z_real"] == pytest.approx([1000.0, 800.0, 500.0])
+    assert gamry_series["z_imag"] == pytest.approx([-500.0, -200.0, -100.0])
+
+
+def test_parser_handles_tab_br_decimals_semicolon_dot_and_fortran_exp() -> None:
+    tab_br = (
+        "Freq (Hz)\tZ' (Ohm)\tZ'' (Ohm)\n"
+        "1,0\t1.000,5\t-250,25\n"
+        "10,0\t500,5\t-100,0\n"
+        "100,0\t200,0\t-25,5\n"
+    ).encode("utf-8")
+    ds_tab = parse_eis_bytes(tab_br, "br.tsv")
+    tab_series = {item["name"]: item["values"] for item in ds_tab["series"]}
+    assert tab_series["z_real"] == pytest.approx([1000.5, 500.5, 200.0])
+
+    semi_dot = (
+        "Frequency (Hz);Z_real (Ohm);Z_imag (Ohm)\n"
+        "1.0D+00;12.0;-3.0\n"
+        "1.0D+01;7.0;-2.0\n"
+        "1.0D+02;4.0;-1.0\n"
+    ).encode("utf-8")
+    ds_semi = parse_eis_bytes(semi_dot, "fortran.csv")
+    semi_series = {item["name"]: item["values"] for item in ds_semi["series"]}
+    assert semi_series["frequency"] == pytest.approx([1.0, 10.0, 100.0])
+
+
+def test_parser_handles_utf16_cp1252_polar_and_missing_phase() -> None:
+    text = (
+        "Frequency (Hz)\tZ' (Ω)\tZ'' (Ω)\tPhase (°)\n"
+        "1.0\t12.0\t-3.0\t---\n"
+        "10.0\t7.0\t-2.0\t-15.945\n"
+        "100.0\t4.0\t-1.0\t\n"
+    )
+    for payload in (
+        text.encode("utf-16"),
+        text.encode("utf-16-le"),
+        text.replace("Ω", "Ohm").encode("cp1252"),
+    ):
+        ds = parse_eis_bytes(payload, "encoded.txt")
+        series = {item["name"]: item["values"] for item in ds["series"]}
+        assert len(series["frequency"]) == 3
+        assert series["z_real"] == pytest.approx([12.0, 7.0, 4.0])
+
+    polar = (
+        "Frequency (Hz),|Z| (Ohm),Phase (deg)\n"
+        "1.0,10.0,-30.0\n"
+        "10.0,5.0,-45.0\n"
+        "100.0,2.0,-60.0\n"
+    ).encode("utf-8")
+    ds_polar = parse_eis_bytes(polar, "polar.csv")
+    polar_series = {item["name"]: item["values"] for item in ds_polar["series"]}
+    assert polar_series["z_real"][0] == pytest.approx(10.0 * 0.8660254037844386)
+    assert polar_series["z_imag"][0] == pytest.approx(-5.0)
+    assert ds_polar["metadata"]["mode"] == "polar"
+
+
+def test_parser_handles_text_xls_and_binary_xls_and_surfaces_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text_xls = tmp_path / "disguised.xls"
+    text_xls.write_text(
+        "Frequency (Hz)\tZ' (Ohm)\tZ'' (Ohm)\n1\t10\t-2\n10\t6\t-1\n100\t3\t-0.5\n",
+        encoding="utf-8",
+    )
+    parsed_text = handle_action(
+        "parse_files",
+        {"files": [{"name": text_xls.name, "path": str(text_xls)}]},
+        _emit,
+        threading.Event(),
+    )
+    assert parsed_text["datasets"][0]["source_file"] == "disguised.xls"
+
+    class _FakeSheet:
+        nrows = 4
+
+        def row_values(self, row_idx: int) -> list[Any]:
+            return [
+                ["Frequency (Hz)", "Z' (Ohm)", "Z'' (Ohm)"],
+                [1.0, 12.0, -3.0],
+                [10.0, 7.0, -2.0],
+                [100.0, 4.0, -1.0],
+            ][row_idx]
+
+    class _FakeBook:
+        def sheet_names(self) -> list[str]:
+            return ["Data"]
+
+        def sheet_by_name(self, _name: str) -> _FakeSheet:
+            return _FakeSheet()
+
+    import types
+
+    fake_xlrd = types.SimpleNamespace(
+        XLRDError=RuntimeError,
+        open_workbook=lambda file_contents, logfile: _FakeBook(),
+    )
+    monkeypatch.setitem(sys.modules, "xlrd", fake_xlrd)
+    ole_payload = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64
+    ds_bin = parse_eis_bytes(ole_payload, "keithley.xls")
+    assert ds_bin["metadata"]["delimiter"] == "xls"
+    assert len(ds_bin["series"][0]["values"]) == 3
+
+    from engine.protocol import RpcError
+
+    with pytest.raises(RpcError) as exc:
+        handle_action(
+            "parse_files",
+            {"files": [{"name": "broken.csv", "content_text": "colA,colB\n1,2\n"}]},
+            _emit,
+            threading.Event(),
+        )
+    assert exc.value.code == -32000
+    assert "Nenhum espectro EIS pôde ser lido." in exc.value.message
+    assert "broken.csv" in exc.value.message

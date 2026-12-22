@@ -61,7 +61,12 @@ def _parse_files(
             errors.append({"file": name, "error": str(exc)})
         emit_progress((index + 1) / total * 100.0, f"Processado {index + 1}/{total}: {name}", "parsing")
     if not datasets:
-        raise RpcError(ErrorCode.PLUGIN_ERROR, "Nenhum espectro EIS pôde ser lido.", {"errors": errors})
+        detail = f" ({errors[0]['file']}: {errors[0]['error']})" if errors else ""
+        raise RpcError(
+            ErrorCode.PLUGIN_ERROR,
+            f"Nenhum espectro EIS pôde ser lido.{detail}",
+            {"errors": errors},
+        )
     return {"datasets": datasets, "errors": errors}
 
 

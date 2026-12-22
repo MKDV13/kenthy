@@ -333,6 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         server.serve_forever()
     except KeyboardInterrupt:
         logger.info("RPC server interrupted by KeyboardInterrupt")
+    finally:
+        logging.shutdown()
     return 0
 
 
