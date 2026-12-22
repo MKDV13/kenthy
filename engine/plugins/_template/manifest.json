@@ -1,23 +1,30 @@
 {
   "id": "template_example",
-  "name": "Template Plugin",
+  "name": "Plugin Template",
   "version": "0.1.0",
   "icon": "flask-conical",
   "order": 999,
-  "description": "Reference lone-wolf plugin template ignored at runtime because its directory starts with '_'.",
+  "description": "Official Kenthy plugin SDK template. Replace this description for the scientific technique.",
   "extensions": [".csv", ".txt"],
   "actions": [
     {
-      "name": "ping",
-      "label": "Ping",
-      "description": "Verify plugin dispatch, streaming progress, and cooperative cancellation.",
+      "name": "analyze",
+      "label": "Analyze",
+      "description": "Validate and analyze a pair of finite numeric series.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "export_figure",
+      "label": "Export figure",
+      "description": "Render and atomically export the analyzed series.",
       "supports_progress": true,
       "supports_cancel": true
     }
   ],
   "capabilities": {
-    "import": false,
-    "export": false,
+    "import": true,
+    "export": true,
     "fit": false,
     "batch": false,
     "streaming": true

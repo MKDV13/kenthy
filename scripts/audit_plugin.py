@@ -9,6 +9,8 @@ Validates every active plugin directory under ``engine/plugins/<slug>/`` and
 - Zero bare ``except:`` or silent ``except Exception: pass`` / ``continue``.
 - Zero forbidden TCP/HTTP server imports (``socket``, ``http.server``, ``flask``,
   ``fastapi``, ``uvicorn``, ``aiohttp``).
+- No mutation of module-level mutable containers, unclosed plot figures, or
+  non-atomic plotting file writers.
 - Function/method length within ``--max-func-lines`` (default: 250).
 """
 
@@ -45,6 +47,10 @@ _FROM_IMPORT_RE = re.compile(
 )
 _SIDE_EFFECT_IMPORT_RE = re.compile(r"""^\s*import\s*["']([^"']+)["']""", re.MULTILINE)
 _DYNAMIC_IMPORT_RE = re.compile(r"""\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)""")
+_MUTATING_METHODS = frozenset(
+    {"add", "append", "clear", "extend", "insert", "pop", "remove", "reverse", "setdefault", "sort", "update"}
+)
+_MUTABLE_CONSTRUCTORS = frozenset({"bytearray", "defaultdict", "deque", "dict", "list", "set"})
 
 
 def _rel_posix(path: Path, root: Path) -> str:
@@ -117,6 +123,175 @@ def _is_print_call(node: ast.Call) -> bool:
     ):
         return True
     return False
+
+
+def _assigned_names(target: ast.expr) -> set[str]:
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: set[str] = set()
+        for item in target.elts:
+            names.update(_assigned_names(item))
+        return names
+    return set()
+
+
+def _root_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, (ast.Attribute, ast.Subscript)):
+        return _root_name(node.value)
+    return None
+
+
+def _is_mutable_value(node: ast.expr | None) -> bool:
+    if isinstance(node, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)):
+        return True
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name):
+            return node.func.id in _MUTABLE_CONSTRUCTORS
+        if isinstance(node.func, ast.Attribute):
+            return node.func.attr in _MUTABLE_CONSTRUCTORS
+    return False
+
+
+def _module_mutable_names(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and _is_mutable_value(statement.value):
+            for target in statement.targets:
+                names.update(_assigned_names(target))
+        elif isinstance(statement, ast.AnnAssign) and _is_mutable_value(statement.value):
+            names.update(_assigned_names(statement.target))
+    return names
+
+
+def _audit_mutable_global_state(tree: ast.Module, rel_py: str) -> list[str]:
+    mutable_names = _module_mutable_names(tree)
+    if not mutable_names:
+        return []
+
+    violations: list[str] = []
+    reported: set[tuple[int, str]] = set()
+    for function in (
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ):
+        local_names = {
+            node.id
+            for node in ast.walk(function)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+        }
+        global_names = {
+            name
+            for node in ast.walk(function)
+            if isinstance(node, ast.Global)
+            for name in node.names
+            if name in mutable_names
+        }
+        for node in ast.walk(function):
+            changed_names: set[str] = set()
+            if isinstance(node, ast.Global):
+                changed_names.update(name for name in node.names if name in mutable_names)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
+                if isinstance(node, (ast.Assign, ast.Delete)):
+                    targets = node.targets
+                else:
+                    targets = [node.target]
+                for target in targets:
+                    root = _root_name(target)
+                    if root in global_names or (
+                        isinstance(target, (ast.Subscript, ast.Attribute))
+                        and root in mutable_names
+                        and root not in local_names
+                    ):
+                        changed_names.add(root)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                root = _root_name(node.func.value)
+                if (
+                    node.func.attr in _MUTATING_METHODS
+                    and root in mutable_names
+                    and (root in global_names or root not in local_names)
+                ):
+                    changed_names.add(root)
+            for name in changed_names:
+                if name is None or (node.lineno, name) in reported:
+                    continue
+                reported.add((node.lineno, name))
+                violations.append(
+                    f"{rel_py}:{node.lineno}: mutation of module-level mutable state '{name}' is forbidden"
+                )
+    return violations
+
+
+def _call_attribute(node: ast.AST, attributes: set[str]) -> bool:
+    return any(
+        isinstance(child, ast.Call)
+        and isinstance(child.func, ast.Attribute)
+        and child.func.attr in attributes
+        for child in ast.walk(node)
+    )
+
+
+def _audit_plotting_hygiene(tree: ast.Module, rel_py: str) -> list[str]:
+    violations: list[str] = []
+    functions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    for function in functions:
+        creates_figure = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"figure", "subplots"}
+            for node in ast.walk(function)
+        )
+        if not creates_figure:
+            continue
+        closes_in_finally = any(
+            isinstance(node, ast.Try)
+            and bool(node.finalbody)
+            and _call_attribute(ast.Module(body=node.finalbody, type_ignores=[]), {"close"})
+            for node in ast.walk(function)
+        )
+        if not closes_in_finally:
+            violations.append(
+                f"{rel_py}:{function.lineno}: plot function '{function.name}' must close figures in a try/finally"
+            )
+
+    atomic_writer = next(
+        (
+            node
+            for node in functions
+            if "atomic_write" in node.name
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr in {"mkstemp", "NamedTemporaryFile"}
+                for child in ast.walk(node)
+            )
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr in {"replace", "rename", "link"}
+                for child in ast.walk(node)
+            )
+            and any(
+                isinstance(child, ast.Try)
+                and child.finalbody
+                and _call_attribute(ast.Module(body=child.finalbody, type_ignores=[]), {"unlink", "remove"})
+                for child in ast.walk(node)
+            )
+        ),
+        None,
+    )
+    if atomic_writer is None:
+        violations.append(
+            f"{rel_py}:1: plotting module must provide an atomic writer using a temporary file, atomic publish, and finally cleanup"
+        )
+    return violations
 
 
 def _audit_manifest(
@@ -241,6 +416,9 @@ def _audit_python_file(
 
     subdirs_depth = len(py_file.relative_to(plugin_dir).parts) - 1
     violations: list[str] = []
+    violations.extend(_audit_mutable_global_state(tree, rel_py))
+    if py_file.name == "plotting.py":
+        violations.extend(_audit_plotting_hygiene(tree, rel_py))
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
