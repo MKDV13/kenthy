@@ -1,0 +1,46 @@
+{
+  "id": "eis",
+  "name": "Impedância EIS",
+  "version": "1.0.0",
+  "icon": "activity",
+  "order": 40,
+  "description": "Importação, análise e visualização de espectroscopia de impedância eletroquímica em Nyquist e Bode.",
+  "extensions": [".csv", ".txt", ".dat", ".tsv"],
+  "actions": [
+    {
+      "name": "parse_files",
+      "label": "Importar espectros EIS",
+      "description": "Lê tabelas de frequência, impedância real e imaginária e normaliza unidades para Hz, Ω e graus.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "analyze_spectrum",
+      "label": "Analisar espectro EIS",
+      "description": "Normaliza espectros e calcula módulo, fase e métricas básicas de impedância.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "export_figure",
+      "label": "Exportar Nyquist e Bode",
+      "description": "Exporta gráficos Nyquist e Bode com eixos e unidades explícitas em PNG, SVG ou PDF.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "batch_process",
+      "label": "Processar lote EIS",
+      "description": "Analisa múltiplos espectros com progresso, isolamento de falhas e cancelamento cooperativo.",
+      "supports_progress": true,
+      "supports_cancel": true
+    }
+  ],
+  "capabilities": {
+    "import": true,
+    "export": true,
+    "fit": false,
+    "batch": true,
+    "streaming": true
+  }
+}
