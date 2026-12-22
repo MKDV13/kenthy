@@ -2,41 +2,13 @@
 
 from __future__ import annotations
 
-import io
-import os
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any
 
+from engine.core.export_bundle import atomic_write_bytes
+from engine.core.plotting import matplotlib_render_context, save_figure_bytes
 from engine.protocol import CancelledError
-
-
-def _atomic_write(target: Path, content: bytes, *, overwrite: bool = False) -> None:
-    """Write in the destination directory, then atomically publish the finished file."""
-    if not target.parent.is_dir():
-        raise ValueError(f"Output directory does not exist: {target.parent}")
-    if not overwrite and target.exists():
-        raise FileExistsError(f"Output file already exists: {target}")
-    fd, temporary_name = tempfile.mkstemp(
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-        dir=target.parent,
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if overwrite:
-            os.replace(temporary, target)
-        elif os.name == "nt":
-            os.rename(temporary, target)
-        else:
-            os.link(temporary, target)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def render_figure(
@@ -51,27 +23,21 @@ def render_figure(
     if not x or len(x) != len(y):
         raise ValueError("Series 'x' and 'y' must be non-empty and have equal length.")
 
-    import matplotlib  # noqa: PLC0415
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt  # noqa: PLC0415
-
     target = Path(output_path).expanduser()
-    figure = None
-    try:
-        figure, axes = plt.subplots()
-        axes.plot(x, y)
-        axes.set_xlabel("x (a.u.)")
-        axes.set_ylabel("y (a.u.)")
-        figure.tight_layout()
-        output = io.BytesIO()
-        figure.savefig(output, format="png", dpi=300, bbox_inches="tight")
-        content = output.getvalue()
-    finally:
-        if figure is not None:
-            plt.close(figure)
+    with matplotlib_render_context() as plt:
+        figure = None
+        try:
+            figure, axes = plt.subplots()
+            axes.plot(x, y)
+            axes.set_xlabel("x (a.u.)")
+            axes.set_ylabel("y (a.u.)")
+            figure.tight_layout()
+            content = save_figure_bytes(figure, fmt="PNG", dpi=300)
+        finally:
+            if figure is not None:
+                plt.close(figure)
 
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("Figure export cancelled before publishing the file.")
-    _atomic_write(target, content, overwrite=overwrite)
+    atomic_write_bytes(target, content, overwrite=overwrite)
     return {"output_path": str(target), "format": "PNG", "dpi": 300}

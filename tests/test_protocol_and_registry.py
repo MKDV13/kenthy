@@ -10,9 +10,12 @@ import sys
 import threading
 from pathlib import Path
 
+from types import MappingProxyType
+
 import pytest
 
 import engine.registry as registry
+from engine.core.json_safe import sanitize_json_value
 from engine.logging_setup import setup_logging
 from engine.protocol import ErrorCode, RpcError, StdoutWriter, parse_request_line, serialize_message
 from engine.registry import PluginRegistry
@@ -224,3 +227,77 @@ def test_registry_discovers_plugins_from_pyinstaller_bundle(
         "bundled_plugin"
     ]
     assert plugin_registry.list_errors() == []
+
+
+def test_registry_supports_relative_imports_and_cleans_sys_modules_on_failure(
+    tmp_path: Path,
+) -> None:
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    good_dir = _write_plugin(
+        plugins_dir,
+        "rel_good",
+        plugin_code=(
+            "from .helper import compute\n"
+            "def handle_action(a, p, e, c):\n"
+            "    return {'value': compute(p['x'])}\n"
+        ),
+    )
+    (good_dir / "helper.py").write_text("def compute(x):\n    return x * 2\n", encoding="utf-8")
+
+    _write_plugin(
+        plugins_dir,
+        "rel_bad",
+        plugin_code="from .helper import missing_sym\n",
+    )
+    (plugins_dir / "rel_bad" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+    plugin_registry = PluginRegistry(plugins_dir=plugins_dir)
+    plugin_registry.discover()
+
+    assert [manifest["id"] for manifest in plugin_registry.list_manifests()] == ["rel_good"]
+    assert {err["plugin_dir"] for err in plugin_registry.list_errors()} == {"rel_bad"}
+    assert "kenthy_plugin_rel_bad" not in sys.modules
+    assert "kenthy_plugin_rel_bad.plugin" not in sys.modules
+    res = plugin_registry.dispatch(
+        "rel_good",
+        "echo",
+        {"x": 21},
+        lambda *_: None,
+        threading.Event(),
+    )
+    assert res == {"value": 42}
+
+
+def test_sanitize_json_value_handles_numpy_tuples_mappings_and_non_finite() -> None:
+    import numpy as np
+
+    payload = MappingProxyType(
+        {
+            "flag": np.bool_(True),
+            "int_val": np.int64(7),
+            "uint_val": np.uint8(3),
+            "f32": np.float32(1.5),
+            "nan_np": np.float64(np.nan),
+            "inf_np": np.float64(np.inf),
+            "arr": np.array([1.0, np.nan, -np.inf, -0.0]),
+            "tup": (float("nan"), float("inf"), -0.0, 2.5),
+            "obj": Path("sample.csv"),
+        }
+    )
+    clean = sanitize_json_value(payload, fallback_to_str=True)
+    assert clean == {
+        "flag": True,
+        "int_val": 7,
+        "uint_val": 3,
+        "f32": 1.5,
+        "nan_np": None,
+        "inf_np": None,
+        "arr": [1.0, None, None, 0.0],
+        "tup": [None, None, 0.0, 2.5],
+        "obj": "sample.csv",
+    }
+    assert isinstance(clean["flag"], bool)
+    assert isinstance(clean["int_val"], int)
+    assert isinstance(clean["uint_val"], int)
+    json.dumps(clean, allow_nan=False)

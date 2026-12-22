@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.core.batch import run_batch
+from engine.core.json_safe import sanitize_json_value
 from engine.protocol import CancelledError, ErrorCode, RpcError
 
 logger = logging.getLogger("kenthy.plugins.iv_dc")
@@ -53,19 +54,6 @@ def prepare_action(action: str) -> None:
         prepare_parse_dependencies()
         importlib.import_module("scipy.signal")
         prepare_plotting_dependencies()
-
-
-def _sanitize_json_numbers(value: Any) -> Any:
-    """Guarantee zero NaN/Infinity values anywhere in the returned payload."""
-    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, list):
-        return [_sanitize_json_numbers(item) for item in value]
-    if isinstance(value, dict):
-        return {str(k): _sanitize_json_numbers(v) for k, v in value.items()}
-    return value
 
 
 def _require_float_list(raw: Any, field: str) -> list[float]:
@@ -723,4 +711,4 @@ def handle_action(
         raw = _handle_batch_process(params, emit_progress, cancel_event)
     else:
         raise RpcError(ErrorCode.METHOD_NOT_FOUND, f"Ação desconhecida em 'iv_dc': '{action}'.")
-    return _sanitize_json_numbers(raw)
+    return sanitize_json_value(raw)

@@ -9,13 +9,14 @@ Always uses the headless ``Agg`` backend and strictly closes every figure in
 from __future__ import annotations
 
 import base64
-import importlib
-import io
-import os
-import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from engine.core.plotting import (
+    matplotlib_render_context,
+    prepare_plotting_dependencies as _prepare_core_plotting,
+    save_figure_bytes,
+)
 from engine.core.style import (
     SUPPORTED_EXPORT_DPI,
     apply_origin_style,
@@ -37,50 +38,9 @@ CURRENT_SCALES = {"A": 1.0, "mA": 1e3, "µA": 1e6, "uA": 1e6, "nA": 1e9}
 MARKERS = ("o", "s", "^", "D", "v", "P", "X")
 
 
-def _load_matplotlib() -> tuple[Any, Any]:
-    import matplotlib  # noqa: PLC0415
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt  # noqa: PLC0415
-    from matplotlib.patches import Rectangle  # noqa: PLC0415
-
-    return plt, Rectangle
-
-
 def prepare_plotting_dependencies() -> None:
     """Load worker-facing rendering dependencies before RPC worker dispatch."""
-    importlib.import_module("numpy")
-    _load_matplotlib()
-
-
-def _atomic_write(target: Path, content: bytes, *, overwrite: bool = False) -> None:
-    if not target.parent.is_dir():
-        raise ValueError(f"O diretório de destino não existe: {target.parent}")
-    if not overwrite and target.exists():
-        raise FileExistsError(f"O arquivo de destino já existe: {target}")
-
-    fd, temp_name = tempfile.mkstemp(
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-        dir=target.parent,
-    )
-    temp_path = Path(temp_name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if overwrite:
-            os.replace(temp_path, target)
-        elif os.name == "nt":
-            # Windows rename is atomic within one directory and refuses to replace
-            # an existing destination.
-            os.rename(temp_path, target)
-        else:
-            # POSIX rename replaces existing files, so use an atomic no-clobber link.
-            os.link(temp_path, target)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    _prepare_core_plotting(include_numpy=True)
 
 
 def _scale_current_label(current_unit: str, area_cm2: float | None) -> tuple[float, str]:
@@ -480,75 +440,74 @@ def render_iv_figure(
     )
     title = str(opts["title"]) if opts.get("title") else None
 
-    plt, rectangle_cls = _load_matplotlib()
-    fig: Figure | None = None
-    try:
-        if mode_norm == "opv_combined":
-            fig, (ax_jv, ax_p) = plt.subplots(
-                2,
-                1,
-                figsize=(fig_w, round(fig_h * 1.36, 2)),
-                dpi=dpi_val,
-                sharex=True,
-                gridspec_kw={"height_ratios": [1.3, 1.0]},
-            )
-            xl, yl_jv = _render_opv(
-                ax_jv, series_list, opts, style, palette, rectangle_cls, power_only=False
-            )
-            _, yl_p = _render_opv(
-                ax_p, series_list, opts, style, palette, rectangle_cls, power_only=True
-            )
-            apply_origin_style(
-                fig, ax_jv, style, xlabel="", ylabel=yl_jv, title=title, legend_loc=legend_loc
-            )
-            apply_origin_style(fig, ax_p, style, xlabel=xl, ylabel=yl_p, legend_loc="none")
-        else:
-            fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi_val)
-            if mode_norm == "linear":
-                xl, yl = _render_linear(ax, series_list, opts, style, palette)
-            elif mode_norm == "semilog":
-                xl, yl = _render_semilog(ax, series_list, opts, style, palette)
-            elif mode_norm == "didv":
-                xl, yl = _render_didv(ax, series_list, opts, style, palette)
-            elif mode_norm == "hysteresis":
-                xl, yl = _render_hysteresis(ax, series_list, opts, style, palette)
-            elif mode_norm == "opv_jv":
-                xl, yl = _render_opv(
-                    ax, series_list, opts, style, palette, rectangle_cls, power_only=False
+    with matplotlib_render_context(style) as plt:
+        from matplotlib.patches import Rectangle as rectangle_cls  # noqa: PLC0415
+
+        fig: Figure | None = None
+        try:
+            if mode_norm == "opv_combined":
+                fig, (ax_jv, ax_p) = plt.subplots(
+                    2,
+                    1,
+                    figsize=(fig_w, round(fig_h * 1.36, 2)),
+                    dpi=dpi_val,
+                    sharex=True,
+                    gridspec_kw={"height_ratios": [1.3, 1.0]},
                 )
+                xl, yl_jv = _render_opv(
+                    ax_jv, series_list, opts, style, palette, rectangle_cls, power_only=False
+                )
+                _, yl_p = _render_opv(
+                    ax_p, series_list, opts, style, palette, rectangle_cls, power_only=True
+                )
+                apply_origin_style(
+                    fig, ax_jv, style, xlabel="", ylabel=yl_jv, title=title, legend_loc=legend_loc
+                )
+                apply_origin_style(fig, ax_p, style, xlabel=xl, ylabel=yl_p, legend_loc="none")
             else:
-                xl, yl = _render_opv(
-                    ax, series_list, opts, style, palette, rectangle_cls, power_only=True
+                fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi_val)
+                if mode_norm == "linear":
+                    xl, yl = _render_linear(ax, series_list, opts, style, palette)
+                elif mode_norm == "semilog":
+                    xl, yl = _render_semilog(ax, series_list, opts, style, palette)
+                elif mode_norm == "didv":
+                    xl, yl = _render_didv(ax, series_list, opts, style, palette)
+                elif mode_norm == "hysteresis":
+                    xl, yl = _render_hysteresis(ax, series_list, opts, style, palette)
+                elif mode_norm == "opv_jv":
+                    xl, yl = _render_opv(
+                        ax, series_list, opts, style, palette, rectangle_cls, power_only=False
+                    )
+                else:
+                    xl, yl = _render_opv(
+                        ax, series_list, opts, style, palette, rectangle_cls, power_only=True
+                    )
+                apply_origin_style(
+                    fig,
+                    ax,
+                    style,
+                    xlabel=xl,
+                    ylabel=yl,
+                    title=title,
+                    log_y=(mode_norm == "semilog"),
+                    legend_loc=legend_loc,
                 )
-            apply_origin_style(
+
+            fig.tight_layout(pad=1.0)
+            raw_bytes = save_figure_bytes(
                 fig,
-                ax,
-                style,
-                xlabel=xl,
-                ylabel=yl,
-                title=title,
-                log_y=(mode_norm == "semilog"),
-                legend_loc=legend_loc,
+                fmt=fmt_upper,
+                dpi=dpi_val,
+                output_path=target,
+                overwrite=overwrite,
+                bbox_inches="tight",
+                facecolor="white",
             )
+        finally:
+            if fig is not None:
+                plt.close(fig)
 
-        fig.tight_layout(pad=1.0)
-        buf = io.BytesIO()
-        fig.savefig(
-            buf,
-            format=fmt_upper.lower(),
-            dpi=dpi_val,
-            bbox_inches="tight",
-            facecolor="white",
-        )
-        raw_bytes = buf.getvalue()
-    finally:
-        if fig is not None:
-            plt.close(fig)
-
-    saved_path: str | None = None
-    if target is not None:
-        _atomic_write(target, raw_bytes, overwrite=overwrite)
-        saved_path = str(target)
+    saved_path: str | None = str(target) if target is not None else None
 
     payload: dict[str, Any] = {
         "plugin_id": "iv_dc",

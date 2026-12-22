@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import json
 import logging
@@ -71,6 +72,13 @@ class LoadedPlugin:
     module: ModuleType
     handler: ActionHandler
     directory: Path
+
+
+def _evict_plugin_modules(package_name: str) -> None:
+    prefix = f"{package_name}."
+    for key in list(sys.modules):
+        if key == package_name or key.startswith(prefix):
+            sys.modules.pop(key, None)
 
 
 def _load_manifest_validator(schema_path: Path) -> Draft202012Validator:
@@ -181,17 +189,46 @@ class PluginRegistry:
         if not plugin_py.is_file():
             raise FileNotFoundError(f"Missing plugin.py in plugin '{entry.name}'")
 
-        module_name = f"kenthy_plugin_{plugin_id}"
-        spec = importlib.util.spec_from_file_location(module_name, plugin_py)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot create module spec for '{plugin_py}'")
+        package_name = f"kenthy_plugin_{plugin_id}"
+        module_name = f"{package_name}.plugin"
+        _evict_plugin_modules(package_name)
+        try:
+            init_py = entry / "__init__.py"
+            if init_py.is_file():
+                pkg_spec = importlib.util.spec_from_file_location(
+                    package_name,
+                    init_py,
+                    submodule_search_locations=[str(entry)],
+                )
+                if pkg_spec is None or pkg_spec.loader is None:
+                    raise ImportError(f"Cannot create package spec for '{init_py}'")
+                pkg_module = importlib.util.module_from_spec(pkg_spec)
+                sys.modules[package_name] = pkg_module
+                pkg_spec.loader.exec_module(pkg_module)
+            else:
+                pkg_spec = importlib.machinery.ModuleSpec(
+                    package_name,
+                    loader=None,
+                    is_package=True,
+                )
+                pkg_spec.submodule_search_locations = [str(entry)]
+                pkg_module = importlib.util.module_from_spec(pkg_spec)
+                sys.modules[package_name] = pkg_module
 
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+            spec = importlib.util.spec_from_file_location(module_name, plugin_py)
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Cannot create module spec for '{plugin_py}'")
 
-        handler = getattr(module, "handle_action", None)
-        if not callable(handler):
-            raise TypeError(f"Plugin '{plugin_id}' must expose a callable 'handle_action'")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+
+            handler = getattr(module, "handle_action", None)
+            if not callable(handler):
+                raise TypeError(f"Plugin '{plugin_id}' must expose a callable 'handle_action'")
+        except Exception:
+            _evict_plugin_modules(package_name)
+            raise
 
         return LoadedPlugin(
             manifest=manifest,

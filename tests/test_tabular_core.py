@@ -13,6 +13,8 @@ from engine.core import (
     decode_bytes_safe,
     dedupe_headers,
     detect_dialect_and_block,
+    is_binary_bytes,
+    is_ole2_bytes,
     is_overflow_token,
     merge_header_unit_tokens,
     parse_float_token,
@@ -92,13 +94,17 @@ def test_decode_bytes_safe_encodings_and_newline_normalization(tmp_path: Path) -
         ("image.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
         ("report.pdf", b"%PDF-1.7\n"),
         ("archive.zip", b"PK\x03\x04\x14\x00\x00\x00"),
+        ("legacy.xls", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
     ],
 )
 def test_decode_bytes_safe_rejects_binary_magic(tmp_path: Path, name: str, magic: bytes) -> None:
     path = tmp_path / name
     path.write_bytes(magic)
+    data = path.read_bytes()
+    assert is_binary_bytes(data) is True
+    assert is_ole2_bytes(data) is name.endswith(".xls")
     with pytest.raises(ValueError, match="Arquivo binário"):
-        decode_bytes_safe(path.read_bytes())
+        decode_bytes_safe(data)
 
 
 @pytest.mark.parametrize(
@@ -114,6 +120,14 @@ def test_decode_bytes_safe_rejects_binary_magic(tmp_path: Path, name: str, magic
         ("1,234,567", ".", 1234567.0),
         ("1,234,567", "auto", 1234567.0),
         ("1,234.56", "auto", 1234.56),
+        ("1,000", ".", 1000.0),
+        ("-12,500", ".", -12500.0),
+        ("1.000", ",", 1000.0),
+        ("-12.500", ",", -12500.0),
+        ("0,500", ".", 0.5),
+        ("0.500", ",", 0.5),
+        ("1.000", "auto", 1.0),
+        ("1,000", "auto", 1.0),
         ("1.25D-03", ".", 1.25e-3),
         ("1.25d+04", "auto", 1.25e4),
         ("2,5D-06", ",", 2.5e-6),

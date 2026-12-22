@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
-from engine.plugins._template.plotting import _atomic_write
+from engine.core.export_bundle import atomic_write_bytes
 from engine.plugins._template.plugin import handle_action
 from engine.protocol import ErrorCode, RpcError
+from engine.registry import PluginRegistry
 from scripts.audit_plugin import audit_repository
 from scripts.new_plugin import generate_plugin
 
@@ -48,6 +49,34 @@ def test_generator_creates_valid_isolated_plugin_under_tmp_path(tmp_path: Path) 
     count, violations = audit_repository(tmp_path)
     assert count == 1
     assert violations == []
+
+    registry = PluginRegistry(
+        plugins_dir=tmp_path / "engine" / "plugins",
+        schema_path=tmp_path / "schemas" / "plugin.schema.json",
+    )
+    registry.discover()
+    assert registry.list_errors() == []
+    assert [item["id"] for item in registry.list_manifests()] == ["sample_technique"]
+
+    analysis = registry.dispatch(
+        "sample_technique",
+        "analyze",
+        {"x": [0.0, 1.0, 2.0], "y": [1.0, 3.0, 2.0]},
+        lambda *_: None,
+        threading.Event(),
+    )
+    assert analysis["metrics"]["peak_y"] == pytest.approx(3.0)
+
+    out_png = tmp_path / "out.png"
+    fig_result = registry.dispatch(
+        "sample_technique",
+        "export_figure",
+        {"x": [0.0, 1.0, 2.0], "y": [1.0, 3.0, 2.0], "output_path": str(out_png)},
+        lambda *_: None,
+        threading.Event(),
+    )
+    assert fig_result["output_path"] == str(out_png)
+    assert out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
 @pytest.mark.parametrize("slug", ["_private", "Uppercase", "x", "contains space", "../escape"])
@@ -93,10 +122,10 @@ def test_template_dispatcher_validates_series_and_emits_progress() -> None:
 
 def test_template_atomic_writer_publishes_and_cleans_temp_files(tmp_path: Path) -> None:
     target = tmp_path / "figure.png"
-    _atomic_write(target, b"first")
+    atomic_write_bytes(target, b"first")
     with pytest.raises(FileExistsError):
-        _atomic_write(target, b"second")
-    _atomic_write(target, b"second", overwrite=True)
+        atomic_write_bytes(target, b"second")
+    atomic_write_bytes(target, b"second", overwrite=True)
 
     assert target.read_bytes() == b"second"
     assert list(tmp_path.iterdir()) == [target]

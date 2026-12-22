@@ -22,6 +22,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from engine import __version__ as ENGINE_VERSION
+from engine.core.json_safe import sanitize_json_value
+
 MANIFEST_SCHEMA_VERSION = "1.0.0"
 
 CSV_DIALECTS: dict[str, dict[str, str]] = {
@@ -118,28 +121,7 @@ def atomic_write_bytes(target: str | Path, content: bytes, *, overwrite: bool = 
     return target_path
 
 
-def _sanitize_json_value(value: Any) -> Any:
-    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
-        return value
-    cls = type(value)
-    if cls.__module__ == "numpy":
-        if cls.__name__ == "bool_":
-            return bool(value)
-        if "int" in cls.__name__.lower() or "uint" in cls.__name__.lower():
-            return int(value)
-        if "float" in cls.__name__.lower():
-            fval = float(value)
-            return fval if math.isfinite(fval) else None
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, Mapping):
-        return {str(k): _sanitize_json_value(v) for k, v in value.items()}
-    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
-        return [_sanitize_json_value(item) for item in value]
-    return str(value)
-
-
-def _format_csv_cell(value: Any, *, decimal: str, zero_tol: float = 1e-15) -> str:
+def _format_csv_cell(value: Any, *, decimal: str) -> str:
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -147,7 +129,7 @@ def _format_csv_cell(value: Any, *, decimal: str, zero_tol: float = 1e-15) -> st
     cls = type(value)
     if cls.__module__ == "numpy":
         name = cls.__name__.lower()
-        if cls.__name__ == "bool_":
+        if cls.__name__ in {"bool", "bool_"}:
             return "true" if bool(value) else "false"
         if "int" in name or "uint" in name:
             return str(int(value))
@@ -158,7 +140,7 @@ def _format_csv_cell(value: Any, *, decimal: str, zero_tol: float = 1e-15) -> st
     if isinstance(value, float):
         if not math.isfinite(value):
             return ""
-        if abs(value) < zero_tol:
+        if value == 0.0:
             value = 0.0
         text = repr(value)
         if text == "-0.0" or text == "-0":
@@ -249,8 +231,10 @@ def _sanitize_arcname(raw_name: str, fallback: str) -> str:
 
 
 def _dedupe_arcname(candidate: str, used: set[str]) -> str:
-    if candidate not in used and candidate.upper() != "MANIFEST.JSON":
-        used.add(candidate)
+    used_folded = {entry.casefold() for entry in used}
+    cand_folded = candidate.casefold()
+    if cand_folded not in used_folded and cand_folded != "manifest.json":
+        used.add(cand_folded)
         return candidate
     path = Path(candidate)
     stem = path.stem or "file"
@@ -260,8 +244,9 @@ def _dedupe_arcname(candidate: str, used: set[str]) -> str:
     while True:
         name = f"{stem}_{index}{suffix}"
         full = name if parent == "." else f"{parent}/{name}"
-        if full not in used and full.upper() != "MANIFEST.JSON":
-            used.add(full)
+        full_folded = full.casefold()
+        if full_folded not in used_folded and full_folded != "manifest.json":
+            used.add(full_folded)
             return full
         index += 1
 
@@ -303,7 +288,7 @@ def build_export_manifest(
     *,
     plugin_id: str | None = None,
     project_name: str | None = None,
-    app_version: str = "0.2.0",
+    app_version: str = ENGINE_VERSION,
     plot_style: Mapping[str, Any] | None = None,
     metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -314,10 +299,16 @@ def build_export_manifest(
         "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "plugin_id": str(plugin_id) if plugin_id is not None else None,
         "project_name": str(project_name) if project_name is not None else None,
-        "plot_style": _sanitize_json_value(plot_style) if plot_style is not None else None,
+        "plot_style": (
+            sanitize_json_value(plot_style, fallback_to_str=True)
+            if plot_style is not None
+            else None
+        ),
         "file_count": len(entries),
-        "files": [_sanitize_json_value(entry) for entry in entries],
-        "metadata": _sanitize_json_value(metadata) if metadata is not None else {},
+        "files": [sanitize_json_value(entry, fallback_to_str=True) for entry in entries],
+        "metadata": (
+            sanitize_json_value(metadata, fallback_to_str=True) if metadata is not None else {}
+        ),
     }
     return manifest
 
@@ -330,7 +321,7 @@ def export_figure_bundle_zip(
     extra_files: Sequence[Mapping[str, Any]] = (),
     plugin_id: str | None = None,
     project_name: str | None = None,
-    app_version: str = "0.2.0",
+    app_version: str = ENGINE_VERSION,
     plot_style: Mapping[str, Any] | None = None,
     metadata: Mapping[str, Any] | None = None,
     overwrite: bool = False,

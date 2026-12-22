@@ -34,6 +34,17 @@ Kenthy is a desktop scientific workbench for Materials Science built with:
    - Work in focused, reviewable batches/phases without pulling unrelated scientific physics or dependencies ahead of schedule.
    - Never commit `.venv/`, `ui/node_modules/`, `ui/dist/`, `src-tauri/target/`, logs, or temporary `.kth` files. Keep `ui/package-lock.json` and `src-tauri/Cargo.lock` tracked.
 
+### Layer Boundaries & Core Reuse
+- Reuse shared `engine/core/` utilities (`batch`, `export_bundle`, `json_safe`, `plotting`, `style`, `tabular`) instead of duplicating atomic writers, JSON sanitizers, rendering locks, or tabular parsers inside plugins.
+- Keep `numpy`, `pandas`, `scipy`, `matplotlib`, and `xlrd` out of module top-level scope in `engine/core/` and `engine/plugins/*/` (import lazily inside functions or under `if TYPE_CHECKING:`).
+- Render Matplotlib figures exclusively through `engine.core.plotting.matplotlib_render_context(...)` (no unprotected global `plt.rcParams` mutation) and publish files via `atomic_write_bytes` / `save_figure_bytes`.
+- Scaffold new plugins exclusively via `scripts/new_plugin.py` from `engine/plugins/_template/` and `ui/src/plugins/_template/`.
+
+### Release & Packaging Parity
+- Keep version parity across `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `ui/package.json`, and `engine/__init__.py` validated by `scripts/check_versions.py`.
+- Keep PyInstaller `HIDDEN_IMPORTS` in `scripts/build_sidecar.py` aligned with `engine.core.*` and lazy scientific dependencies, and keep `src-tauri/tauri.conf.json` bundled plugin resources aligned with active plugins.
+- Rebuild and verify `src-tauri/binaries/kenthy-engine*.exe` and verify `src-tauri/icons/icon.ico` integrity before packaging or release.
+
 ## Operational Skills & Quality Gates
 
 - Plugin workflow (3 mandatory stops): `.agent/skills/kenthy-plugin-builder/SKILL.md`

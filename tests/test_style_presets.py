@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import matplotlib
@@ -18,11 +19,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 from jsonschema import Draft202012Validator
 
+from engine import __version__ as ENGINE_VERSION
 from engine.core.export_bundle import (
     export_figure_bundle_zip,
     format_csv_bytes,
     write_csv_file,
 )
+from engine.core.plotting import matplotlib_render_context, save_figure_bytes
 from engine.core.style import (
     DEFAULT_LEGEND_LOC,
     DEFAULT_PALETTE,
@@ -35,6 +38,7 @@ from engine.core.style import (
     format_bode_freq_tick,
     format_linear_tick,
     get_palette_colors,
+    make_linear_tick_formatter,
     normalize_plot_style,
 )
 from engine.plugins.iv_dc.plotting import render_iv_figure
@@ -55,6 +59,8 @@ def test_import_style_module_does_not_load_matplotlib() -> None:
         "import engine.core; "
         "import engine.core.style; "
         "import engine.core.export_bundle; "
+        "import engine.core.plotting; "
+        "import engine.core.json_safe; "
         "assert 'matplotlib' not in sys.modules; "
         "assert 'matplotlib.pyplot' not in sys.modules; "
         "assert 'scipy' not in sys.modules; "
@@ -238,8 +244,9 @@ def test_render_pdf_and_150_dpi_signature(tmp_path: Path) -> None:
 
 def test_linear_formatter_prevents_negative_zero_and_supports_decimal_comma() -> None:
     assert format_linear_tick(-0.0) == "0"
-    assert format_linear_tick(-1e-16) == "0"
-    assert format_linear_tick(1e-15) == "0"
+    assert format_linear_tick(1e-12) == "1e-12"
+    assert format_linear_tick(1e-15) == "1e-15"
+    assert format_linear_tick(-1e-16) == "-1e-16"
     assert format_linear_tick(0.30000000000000004) == "0.3"
     assert format_linear_tick(-1.25) == "-1.25"
     assert format_linear_tick(-0.0, decimal_comma=True) == "0"
@@ -247,6 +254,63 @@ def test_linear_formatter_prevents_negative_zero_and_supports_decimal_comma() ->
     assert format_linear_tick(-1.25, decimal_comma=True) == "-1,25"
     assert format_linear_tick(float("nan")) == ""
     assert format_linear_tick(float("inf")) == ""
+
+    fig, ax = plt.subplots()
+    try:
+        ax.set_ylim(-1.0, 1.0)
+        macro_fmt = make_linear_tick_formatter(axis=ax.yaxis)
+        assert macro_fmt(-1e-16, 0) == "0"
+        ax.set_ylim(0.0, 1e-14)
+        femto_fmt = make_linear_tick_formatter(axis=ax.yaxis)
+        assert femto_fmt(2.5e-15, 0) == "2.5e-15"
+    finally:
+        plt.close(fig)
+
+
+def test_apply_origin_style_preserves_log_locators_and_rcparams() -> None:
+    import matplotlib.ticker as ticker
+
+    orig_family = list(plt.rcParams["font.family"])
+    fig, ax = plt.subplots()
+    try:
+        ax.loglog([1.0, 10.0, 100.0], [1e-12, 1e-10, 1e-8], label="Sub-pA")
+        apply_origin_style(
+            fig,
+            ax,
+            {"preset": "abnt_thesis", "minor_ticks": True},
+            xlabel="f (Hz)",
+            ylabel="I (A)",
+        )
+        assert not isinstance(ax.xaxis.get_minor_locator(), ticker.AutoMinorLocator)
+        assert not isinstance(ax.yaxis.get_minor_locator(), ticker.AutoMinorLocator)
+        assert list(plt.rcParams["font.family"]) == orig_family
+    finally:
+        plt.close(fig)
+
+
+def test_matplotlib_render_context_is_thread_safe_and_scoped(tmp_path: Path) -> None:
+    orig_family = list(plt.rcParams["font.family"])
+
+    def _render(idx: int) -> bytes:
+        style = {"font_family": "serif" if idx % 2 else "sans-serif", "preset": "origin_publication"}
+        target = tmp_path / f"thread_{idx}.png"
+        with matplotlib_render_context(style) as local_plt:
+            fig = None
+            try:
+                fig, ax = local_plt.subplots(figsize=(3.0, 2.0), dpi=150)
+                ax.plot([0.0, 1.0], [0.0, float(idx + 1)])
+                apply_origin_style(fig, ax, style, xlabel="x", ylabel="y")
+                return save_figure_bytes(fig, fmt="PNG", dpi=150, output_path=target)
+            finally:
+                if fig is not None:
+                    local_plt.close(fig)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_render, range(6)))
+
+    assert len(results) == 6
+    assert all(data.startswith(b"\x89PNG\r\n\x1a\n") for data in results)
+    assert list(plt.rcParams["font.family"]) == orig_family
 
 
 def test_bode_frequency_formatter_and_axis_no_leak() -> None:
@@ -319,7 +383,7 @@ def test_legend_modes_and_extra_presets_with_grayscale_pub(legend_loc: str) -> N
 
 def test_export_bundle_csv_intl_vs_excel_br_and_atomic_write(tmp_path: Path) -> None:
     headers = ["x", "y"]
-    rows = [[-0.0, 1.25], [2.5, float("nan")], {"x": 3.0, "y": -0.75}]
+    rows = [[-0.0, 1.25], [2.5, float("nan")], {"x": 3.0, "y": -0.75}, [1e-16, -2.5e-18]]
 
     intl_bytes = format_csv_bytes(headers, rows, dialect="intl")
     assert not intl_bytes.startswith(b"\xef\xbb\xbf")
@@ -328,6 +392,7 @@ def test_export_bundle_csv_intl_vs_excel_br_and_atomic_write(tmp_path: Path) -> 
     assert "0.0,1.25\n" in intl_text
     assert "2.5,\n" in intl_text
     assert "3.0,-0.75\n" in intl_text
+    assert "1e-16,-2.5e-18\n" in intl_text
 
     br_bytes = format_csv_bytes(headers, rows, dialect="excel_br")
     assert br_bytes.startswith(b"\xef\xbb\xbf")
@@ -336,6 +401,7 @@ def test_export_bundle_csv_intl_vs_excel_br_and_atomic_write(tmp_path: Path) -> 
     assert "0,0;1,25\r\n" in br_text
     assert "2,5;\r\n" in br_text
     assert "3,0;-0,75\r\n" in br_text
+    assert "1e-16;-2,5e-18\r\n" in br_text
 
     out_csv = tmp_path / "dados.csv"
     meta = write_csv_file(out_csv, headers, rows, dialect="excel_br")
@@ -389,6 +455,7 @@ def test_export_bundle_zip_with_manifest_figures_and_zip_slip_guard(tmp_path: Pa
         assert all(".." not in name and not name.startswith("/") for name in names)
         manifest = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
         assert manifest["schema_version"] == "1.0.0"
+        assert manifest["app_version"] == ENGINE_VERSION
         assert manifest["plugin_id"] == "iv_dc"
         assert manifest["metadata"]["note"] is None
         assert len(manifest["files"]) == 5
@@ -396,6 +463,18 @@ def test_export_bundle_zip_with_manifest_figures_and_zip_slip_guard(tmp_path: Pa
             payload = zf.read(entry["arcname"])
             assert entry["byte_size"] == len(payload)
             assert len(entry["sha256"]) == 64
+
+    case_bundle = export_figure_bundle_zip(
+        None,
+        figures=[
+            {"arcname": "Figures/Plot.png", "format": "PNG", "content": png_bytes},
+            {"arcname": "figures/plot.PNG", "format": "PNG", "content": png_bytes},
+        ],
+    )
+    case_names = [entry["arcname"] for entry in case_bundle["manifest"]["files"]]
+    assert len({name.casefold() for name in case_names}) == 2
+    assert case_names[0] == "Figures/Plot.png"
+    assert case_names[1] == "figures/plot_2.PNG"
 
     mem_bundle = export_figure_bundle_zip(
         None,

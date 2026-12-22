@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.core.batch import run_batch
+from engine.core.json_safe import sanitize_json_value
 from engine.protocol import CancelledError, ErrorCode, RpcError
 
 logger = logging.getLogger("kenthy.plugins.uv_vis")
@@ -42,18 +43,6 @@ def prepare_action(action: str) -> None:
             prepare_parse_dependencies()
             importlib.import_module("scipy.signal")
             prepare_plotting_dependencies()
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, list):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    return value
 
 
 def _finite_list(raw: Any, field: str) -> list[float]:
@@ -467,4 +456,4 @@ def handle_action(
         result = _handle_batch_process(params, emit_progress, cancel_event)
     else:
         raise RpcError(ErrorCode.METHOD_NOT_FOUND, f"Ação desconhecida em 'uv_vis': '{action}'.")
-    return _json_safe(result)
+    return sanitize_json_value(result)

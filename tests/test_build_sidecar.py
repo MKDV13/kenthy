@@ -50,10 +50,18 @@ def test_build_arguments_include_runtime_imports_and_plugin_catalog() -> None:
             "engine.core",
             "engine.core.batch",
             "engine.core.export_bundle",
+            "engine.core.json_safe",
+            "engine.core.plotting",
             "engine.core.style",
             "engine.core.tabular",
-            "scipy.optimize",
+            "numpy",
             "pandas",
+            "scipy.optimize",
+            "scipy.signal",
+            "xlrd",
+            "matplotlib.pyplot",
+            "matplotlib.patches",
+            "matplotlib.ticker",
         )
     )
     assert set(HIDDEN_IMPORTS).issubset(arguments)

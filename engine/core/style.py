@@ -305,7 +305,7 @@ def format_linear_tick(
     _pos: int | None = None,
     *,
     decimal_comma: bool = False,
-    zero_tol: float = 1e-12,
+    zero_tol: float = 0.0,
 ) -> str:
     """Format a linear axis tick without ``-0`` artifacts or floating-point noise."""
     try:
@@ -314,7 +314,7 @@ def format_linear_tick(
         return ""
     if not math.isfinite(fval):
         return ""
-    if abs(fval) < zero_tol:
+    if fval == 0.0 or (zero_tol > 0.0 and abs(fval) < zero_tol):
         fval = 0.0
     text = f"{fval:.6g}"
     if text == "-0" or text.startswith("-0e") or (
@@ -326,18 +326,25 @@ def format_linear_tick(
     return text
 
 
-def make_linear_tick_formatter(*, decimal_comma: bool = False, zero_tol: float = 1e-12) -> Any:
-    """Return a lazy Matplotlib ``FuncFormatter`` using ``format_linear_tick``."""
+def make_linear_tick_formatter(
+    *,
+    decimal_comma: bool = False,
+    axis: Any = None,
+    rel_zero_tol: float = 1e-12,
+) -> Any:
+    """Return a lazy Matplotlib ``FuncFormatter`` with scale-relative zero snapping."""
     import matplotlib.ticker as ticker  # noqa: PLC0415
 
-    return ticker.FuncFormatter(
-        lambda val, pos: format_linear_tick(
-            val,
-            pos,
-            decimal_comma=decimal_comma,
-            zero_tol=zero_tol,
-        )
-    )
+    def _format(val: float, pos: int | None) -> str:
+        tol = 0.0
+        if axis is not None and rel_zero_tol > 0.0:
+            lo, hi = axis.get_view_interval()
+            span = abs(float(hi) - float(lo))
+            if math.isfinite(span) and span > 0.0:
+                tol = span * rel_zero_tol
+        return format_linear_tick(val, pos, decimal_comma=decimal_comma, zero_tol=tol)
+
+    return ticker.FuncFormatter(_format)
 
 
 def format_bode_freq_tick(
@@ -416,10 +423,10 @@ def apply_origin_style(
     legend_loc: str | None = None,
 ) -> dict[str, Any]:
     """Apply OriginPro publication styling to a Matplotlib ``(fig, ax)`` pair lazily."""
-    import matplotlib.pyplot as plt  # noqa: PLC0415
     import matplotlib.ticker as ticker  # noqa: PLC0415
 
     cfg = normalize_plot_style(style)
+    font_family = str(cfg["font_family"])
     font_size = float(cfg["font_size"])
     spine_lw = float(cfg["spine_width"])
     ticks_in = bool(cfg["ticks_in"])
@@ -435,8 +442,6 @@ def apply_origin_style(
         raw_loc = str(cfg.get("legend_loc", DEFAULT_LEGEND_LOC)).strip().lower()
     resolved_legend_loc = raw_loc if raw_loc in SUPPORTED_LEGEND_LOCS else DEFAULT_LEGEND_LOC
 
-    plt.rcParams["font.family"] = str(cfg["font_family"])
-    plt.rcParams["mathtext.fontset"] = "dejavusans"
     if fig is not None:
         fig.patch.set_facecolor("white")
 
@@ -459,30 +464,44 @@ def apply_origin_style(
     ax.tick_params(which="major", length=5.5, width=spine_lw)
     ax.tick_params(which="minor", length=3.0 if minor_ticks else 0.0, width=max(0.6, spine_lw * 0.72))
 
+    x_is_linear = ax.get_xscale() == "linear"
+    y_is_linear = (not log_y) and (ax.get_yscale() == "linear")
+
     if minor_ticks:
-        ax.xaxis.set_minor_locator(ticker.AutoMinorLocator(2))
-        if not log_y:
+        if x_is_linear:
+            ax.xaxis.set_minor_locator(ticker.AutoMinorLocator(2))
+        if y_is_linear:
             ax.yaxis.set_minor_locator(ticker.AutoMinorLocator(2))
     else:
         ax.xaxis.set_minor_locator(ticker.NullLocator())
         if not log_y:
             ax.yaxis.set_minor_locator(ticker.NullLocator())
 
-    if ax.get_xscale() == "linear":
-        ax.xaxis.set_major_formatter(make_linear_tick_formatter(decimal_comma=decimal_comma))
-    if not log_y and ax.get_yscale() == "linear":
-        ax.yaxis.set_major_formatter(make_linear_tick_formatter(decimal_comma=decimal_comma))
+    if x_is_linear:
+        ax.xaxis.set_major_formatter(
+            make_linear_tick_formatter(decimal_comma=decimal_comma, axis=ax.xaxis)
+        )
+    if y_is_linear:
+        ax.yaxis.set_major_formatter(
+            make_linear_tick_formatter(decimal_comma=decimal_comma, axis=ax.yaxis)
+        )
 
     if show_grid:
         ax.grid(True, which="major", linestyle="--", linewidth=0.55, alpha=0.4, color="#888888")
     else:
         ax.grid(False)
 
-    ax.set_xlabel(xlabel, fontsize=font_size, labelpad=6, color="#111111")
-    ax.set_ylabel(ylabel, fontsize=font_size, labelpad=6, color="#111111")
+    ax.set_xlabel(xlabel, fontsize=font_size, fontfamily=font_family, labelpad=6, color="#111111")
+    ax.set_ylabel(ylabel, fontsize=font_size, fontfamily=font_family, labelpad=6, color="#111111")
     if title:
         title_pad = max(22, int(font_size * 2.2)) if resolved_legend_loc == "outside_top" else 8
-        ax.set_title(title, fontsize=font_size + 1.0, pad=title_pad, color="#111111")
+        ax.set_title(
+            title,
+            fontsize=font_size + 1.0,
+            fontfamily=font_family,
+            pad=title_pad,
+            color="#111111",
+        )
 
     handles, labels = ax.get_legend_handles_labels()
     if resolved_legend_loc in {"none", "hidden"}:
@@ -491,6 +510,7 @@ def apply_origin_style(
             existing_leg.remove()
     elif handles:
         leg_font = max(7.0, font_size - 1.0)
+        leg_prop = {"family": font_family, "size": leg_font}
         if resolved_legend_loc == "outside_right":
             ax.legend(
                 handles,
@@ -500,7 +520,7 @@ def apply_origin_style(
                 frameon=True,
                 fancybox=False,
                 edgecolor="#111111",
-                fontsize=leg_font,
+                prop=leg_prop,
             )
         elif resolved_legend_loc == "outside_top":
             ax.legend(
@@ -510,7 +530,7 @@ def apply_origin_style(
                 loc="lower center",
                 bbox_to_anchor=(0.5, 1.02),
                 frameon=False,
-                fontsize=leg_font,
+                prop=leg_prop,
             )
         elif resolved_legend_loc == "outside_bottom":
             ax.legend(
@@ -520,7 +540,7 @@ def apply_origin_style(
                 loc="upper center",
                 bbox_to_anchor=(0.5, -0.18),
                 frameon=False,
-                fontsize=leg_font,
+                prop=leg_prop,
             )
         else:
             ax.legend(
@@ -531,7 +551,7 @@ def apply_origin_style(
                 fancybox=False,
                 edgecolor="#cccccc",
                 framealpha=0.92,
-                fontsize=leg_font,
+                prop=leg_prop,
             )
 
     return cfg

@@ -31,22 +31,24 @@ Antes de escrever qualquer código de plugin:
 
 ## Parada 2 — Motor Python + Oráculo Numérico
 
-1. Copie o molde `templates/plugin-scaffold/engine/` para `engine/plugins/<slug>/`:
+1. Gere a estrutura oficial do plugin (motor e UI) a partir de `engine\plugins\_template\` e `ui\src\plugins\_template\` usando exclusivamente `scripts\new_plugin.py`:
 
 ```cmd
-mkdir engine\plugins\<slug>
-copy .agent\skills\kenthy-plugin-builder\templates\plugin-scaffold\engine\manifest.json engine\plugins\<slug>\manifest.json
-copy .agent\skills\kenthy-plugin-builder\templates\plugin-scaffold\engine\plugin.py engine\plugins\<slug>\plugin.py
+.venv\Scripts\python.exe scripts\new_plugin.py <slug>
 ```
 
+   O gerador cria `engine\plugins\<slug>\` (`manifest.json`, `plugin.py`, `parser.py`, `analysis.py`, `plotting.py`) e `ui\src\plugins\<slug>\` sem sobrescrever arquivos existentes e sem registrar automaticamente a UI.
+
 2. Ajuste `engine/plugins/<slug>/manifest.json` para cumprir `schemas/plugin.schema.json` e garantir `manifest["id"] == "<slug>"`.
-3. Implemente em `engine/plugins/<slug>/plugin.py`:
+3. Implemente em `engine/plugins/<slug>/` (`plugin.py`, `parser.py`, `analysis.py`, `plotting.py`):
+   - **Reúso de núcleo:** reutilize os utilitários compartilhados de `engine.core.*` (`engine.core.plotting`, `engine.core.export_bundle`, `engine.core.json_safe`, `engine.core.tabular`, `engine.core.style`, `engine.core.batch`) em vez de duplicar lógica local.
+   - **Imports pesados 100% lazy:** mantenha `numpy`, `pandas`, `scipy`, `matplotlib` e `xlrd` fora do topo do módulo (importados apenas dentro de funções ou sob `if TYPE_CHECKING:`).
    - **Camada 1 pura** (funções científicas determinísticas sem I/O de rede, sem estado global mutável, fáceis de testar isoladamente).
    - **Camada 2 RPC** (`handle_action(action, params, emit_progress, cancel_event) -> dict[str, Any]`):
      - Emita progresso real com `emit_progress(percent, message, stage)`.
      - Respeite `cancel_event.is_set()` levantando `CancelledError`.
-     - Use `logging.getLogger(__name__)`; **nunca** use `print()` em código de produção.
-     - Valide entradas e retorne apenas números finitos (`math.isfinite`), sem `NaN` ou `Infinity`.
+     - Use `logging.getLogger(__name__)`; **nunca** use `print()` nem escreva diretamente em `stdout`.
+     - Valide entradas e retorne apenas números finitos (`math.isfinite` / `sanitize_json_value`), sem `NaN` ou `Infinity`.
      - Mantenha toda função/método com no máximo `250` linhas e zero `except:` nu ou `except Exception: pass`/`continue` silencioso.
 4. Crie testes unitários isolados em `tmp_path` dentro de `tests/test_plugin_<slug>.py`.
 5. Execute os gates da Parada 2:
@@ -69,12 +71,7 @@ copy .agent\skills\kenthy-plugin-builder\templates\plugin-scaffold\engine\plugin
 
 ## Parada 3 — UI React/TS Interativa + Validação Nativa
 
-1. Copie o molde `templates/plugin-scaffold/ui/index.tsx` para `ui/src/plugins/<slug>/index.tsx`:
-
-```cmd
-mkdir ui\src\plugins\<slug>
-copy .agent\skills\kenthy-plugin-builder\templates\plugin-scaffold\ui\index.tsx ui\src\plugins\<slug>\index.tsx
-```
+1. Confirme o esqueleto `ui\src\plugins\<slug>\index.tsx` já criado por `scripts\new_plugin.py <slug>` a partir de `ui\src\plugins\_template\`.
 
 2. Registre **apenas** a entrada do novo plugin em `ui/src/plugins/registry.ts` (zero imports cruzados para outros plugins).
 3. Implemente a visualização interativa e o inspetor seguindo `references/piso-qualidade.md`:

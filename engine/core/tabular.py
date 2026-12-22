@@ -16,20 +16,23 @@ from typing import Any
 
 logger = logging.getLogger("kenthy.core.tabular")
 
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0"
+OLE2_MAGIC = _OLE2_MAGIC
 _BINARY_MAGIC_PREFIXES = (
     b"\x89PNG\r\n\x1a\n",
     b"%PDF-",
     b"\xff\xd8\xff",
     b"GIF8",
     b"PK\x03\x04",
+    _OLE2_MAGIC,
 )
 
 _RE_NUM_DOT = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?$")
 _RE_NUM_COMMA = re.compile(r"^[+-]?(?:\d+(?:,\d*)?|,\d+)(?:[eEdD][+-]?\d+)?$")
 _RE_THOUSAND_BR = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+,\d+(?:[eEdD][+-]?\d+)?$")
 _RE_THOUSAND_US = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+\.\d+(?:[eEdD][+-]?\d+)?$")
-_RE_INT_BR_THOUSAND = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+$")
-_RE_INT_US_THOUSAND = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+$")
+_RE_INT_BR_THOUSAND = re.compile(r"^[+-]?[1-9]\d{0,2}(?:\.\d{3})+$")
+_RE_INT_US_THOUSAND = re.compile(r"^[+-]?[1-9]\d{0,2}(?:,\d{3})+$")
 _RE_INT_SCI = re.compile(r"^[+-]?\d+(?:[eEdD][+-]?\d+)?$")
 _FORTRAN_EXP_RE = re.compile(r"([0-9.,])[dD]([+-]?\d+)$")
 _RE_TIME_STAMP = re.compile(r"^\d{1,4}:\d{2}(?::\d{2}(?:[.,]\d+)?)?$")
@@ -45,15 +48,28 @@ _NON_FINITE_TOKENS = _OVERFLOW_TOKENS | frozenset(
 _NULL_TOKENS = frozenset({"", "null", "none", "na", "n/a", "---", "--", "-"}) | _NON_FINITE_TOKENS
 
 __all__ = [
+    "OLE2_MAGIC",
     "decode_bytes_safe",
     "dedupe_headers",
     "detect_dialect_and_block",
+    "is_binary_bytes",
+    "is_ole2_bytes",
     "is_overflow_token",
     "merge_header_unit_tokens",
     "parse_float_token",
     "split_line",
     "split_stem_and_ext",
 ]
+
+
+def is_ole2_bytes(content: bytes) -> bool:
+    """Return ``True`` when ``content`` starts with the legacy OLE2/XLS magic header."""
+    return content.startswith(_OLE2_MAGIC)
+
+
+def is_binary_bytes(content: bytes) -> bool:
+    """Return ``True`` when ``content`` starts with a known non-text binary signature."""
+    return any(content.startswith(prefix) for prefix in _BINARY_MAGIC_PREFIXES)
 
 
 def _normalize_newlines(text: str) -> str:
@@ -75,7 +91,7 @@ def _is_bool_like(val: Any) -> bool:
     if isinstance(val, bool):
         return True
     cls = type(val)
-    return cls.__module__ == "numpy" and cls.__name__ == "bool_"
+    return cls.__module__ == "numpy" and cls.__name__ in {"bool", "bool_"}
 
 
 def _is_numpy_float(val: Any) -> bool:
@@ -111,7 +127,7 @@ def decode_bytes_safe(content: bytes, forced_encoding: str = "auto") -> tuple[st
     """Decode text bytes safely across UTF-16, UTF-8-BOM, UTF-8, CP1252, and Latin-1."""
     if not content:
         return "", "utf-8"
-    if any(content.startswith(prefix) for prefix in _BINARY_MAGIC_PREFIXES):
+    if is_binary_bytes(content):
         raise ValueError("Arquivo binário não suportado como tabela de texto.")
 
     if forced_encoding and forced_encoding != "auto":
@@ -174,14 +190,14 @@ def parse_float_token(val: Any, decimal: str = "auto") -> float:
     if decimal == ".":
         if "," not in s:
             return _finite_float_or_nan(s)
-        if _RE_THOUSAND_US.match(s) or (s.count(",") > 1 and _RE_INT_US_THOUSAND.match(s)):
+        if _RE_THOUSAND_US.match(s) or _RE_INT_US_THOUSAND.match(s):
             return _finite_float_or_nan(s.replace(",", ""))
         if "." not in s and _RE_NUM_COMMA.match(s):
             return _finite_float_or_nan(s.replace(",", "."))
         return math.nan
 
     if decimal == ",":
-        if _RE_THOUSAND_BR.match(s) or (s.count(".") > 1 and _RE_INT_BR_THOUSAND.match(s)):
+        if _RE_THOUSAND_BR.match(s) or _RE_INT_BR_THOUSAND.match(s):
             return _finite_float_or_nan(s.replace(".", "").replace(",", "."))
         if "." not in s:
             return _finite_float_or_nan(s.replace(",", "."))

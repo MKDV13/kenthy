@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import base64
-import importlib
-import io
-import os
-import tempfile
-import threading
 from pathlib import Path
 from typing import Any
 
+from engine.core.plotting import (
+    matplotlib_render_context,
+    prepare_plotting_dependencies as _prepare_core_plotting,
+    save_figure_bytes,
+)
 from engine.core.style import (
     SUPPORTED_EXPORT_DPI,
     apply_origin_style,
@@ -18,46 +18,12 @@ from engine.core.style import (
     normalize_plot_style,
 )
 
-_PLOT_LOCK = threading.Lock()
 SUPPORTED_FORMATS = {"PNG": "image/png", "SVG": "image/svg+xml", "PDF": "application/pdf"}
-
-
-def _load_matplotlib() -> tuple[Any, Any]:
-    import matplotlib  # noqa: PLC0415
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt  # noqa: PLC0415
-
-    return matplotlib, plt
 
 
 def prepare_plotting_dependencies() -> None:
     """Load rendering modules before dispatching work to the executor."""
-    with _PLOT_LOCK:
-        importlib.import_module("numpy")
-        _load_matplotlib()
-
-
-def _atomic_write(target: Path, content: bytes, *, overwrite: bool = False) -> None:
-    if not target.parent.is_dir():
-        raise ValueError(f"O diretório de destino não existe: {target.parent}")
-    if not overwrite and target.exists():
-        raise FileExistsError(f"O arquivo de destino já existe: {target}")
-    fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-    temp_path = Path(temp_name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if overwrite:
-            os.replace(temp_path, target)
-        elif os.name == "nt":
-            os.rename(temp_path, target)
-        else:
-            os.link(temp_path, target)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    _prepare_core_plotting(include_numpy=True)
 
 
 def _draw_spectra(ax: Any, series: list[dict[str, Any]], colors: list[str], style: dict[str, Any]) -> None:
@@ -159,47 +125,52 @@ def render_uv_vis_figure(
         if not overwrite and target.exists():
             raise FileExistsError(f"O arquivo de destino já existe: {target}")
     prepare_plotting_dependencies()
-    _, plt = _load_matplotlib()
-    fig = None
-    try:
-        fig, axes = plt.subplots(
-            1,
-            3,
-            figsize=(float(style["figure_width_in"]) * 2.1, float(style["figure_height_in"])),
-            dpi=dpi_val,
-        )
-        colors = get_palette_colors(style)
-        _draw_spectra(axes[0], series, colors, style)
-        direct_unit = _draw_tauc(axes[1], series, colors, style, "direct")
-        indirect_unit = _draw_tauc(axes[2], series, colors, style, "indirect")
-        apply_origin_style(fig, axes[0], style, xlabel="Comprimento de onda (nm)", ylabel="Absorbância (AU)")
-        apply_origin_style(
-            fig,
-            axes[1],
-            style,
-            xlabel="Energia do fóton (eV)",
-            ylabel=f"(αhν)² ({direct_unit})",
-            title="Tauc direto",
-        )
-        apply_origin_style(
-            fig,
-            axes[2],
-            style,
-            xlabel="Energia do fóton (eV)",
-            ylabel=f"(αhν)¹ᐟ² ({indirect_unit})",
-            title="Tauc indireto",
-        )
-        fig.tight_layout()
-        output = io.BytesIO()
-        fig.savefig(output, format=fmt_key.lower(), dpi=dpi_val, bbox_inches="tight", facecolor="white")
-        content = output.getvalue()
-    finally:
-        if fig is not None:
-            plt.close(fig)
-    saved_path: str | None = None
-    if target is not None:
-        _atomic_write(target, content, overwrite=overwrite)
-        saved_path = str(target)
+    with matplotlib_render_context(style) as plt:
+        fig = None
+        try:
+            fig, axes = plt.subplots(
+                1,
+                3,
+                figsize=(float(style["figure_width_in"]) * 2.1, float(style["figure_height_in"])),
+                dpi=dpi_val,
+            )
+            colors = get_palette_colors(style)
+            _draw_spectra(axes[0], series, colors, style)
+            direct_unit = _draw_tauc(axes[1], series, colors, style, "direct")
+            indirect_unit = _draw_tauc(axes[2], series, colors, style, "indirect")
+            apply_origin_style(
+                fig, axes[0], style, xlabel="Comprimento de onda (nm)", ylabel="Absorbância (AU)"
+            )
+            apply_origin_style(
+                fig,
+                axes[1],
+                style,
+                xlabel="Energia do fóton (eV)",
+                ylabel=f"(αhν)² ({direct_unit})",
+                title="Tauc direto",
+            )
+            apply_origin_style(
+                fig,
+                axes[2],
+                style,
+                xlabel="Energia do fóton (eV)",
+                ylabel=f"(αhν)¹ᐟ² ({indirect_unit})",
+                title="Tauc indireto",
+            )
+            fig.tight_layout()
+            content = save_figure_bytes(
+                fig,
+                fmt=fmt_key,
+                dpi=dpi_val,
+                output_path=target,
+                overwrite=overwrite,
+                bbox_inches="tight",
+                facecolor="white",
+            )
+        finally:
+            if fig is not None:
+                plt.close(fig)
+    saved_path: str | None = str(target) if target is not None else None
     response: dict[str, Any] = {
         "plugin_id": "uv_vis",
         "format": fmt_key,

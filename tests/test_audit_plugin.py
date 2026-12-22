@@ -275,3 +275,116 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     )
     assert fail_proc.returncode == 1
     assert "forbidden TCP/HTTP" in fail_proc.stdout
+
+
+def test_plotting_accepts_core_atomic_writer_and_blocks_direct_writes(tmp_path: Path) -> None:
+    root = _init_repo(tmp_path)
+    _write_engine_plugin(
+        root,
+        "uvvis",
+        (
+            "from engine.core.plotting import matplotlib_render_context, save_figure_bytes\n"
+            "def render(path):\n"
+            "    with matplotlib_render_context() as plt:\n"
+            "        fig = None\n"
+            "        try:\n"
+            "            fig, ax = plt.subplots()\n"
+            "            ax.plot([0, 1], [0, 1])\n"
+            "            return save_figure_bytes(fig, output_path=path)\n"
+            "        finally:\n"
+            "            if fig is not None:\n"
+            "                plt.close(fig)\n"
+        ),
+        filename="plotting.py",
+    )
+    _, violations = audit_repository(root)
+    assert violations == []
+
+    _write_engine_plugin(
+        root,
+        "uvvis",
+        (
+            "from pathlib import Path\n"
+            "from engine.core.export_bundle import atomic_write_bytes\n"
+            "def bad(p: Path):\n"
+            "    p.write_bytes(b'x')\n"
+            "    p.write_text('x', encoding='utf-8')\n"
+            "    with open(p, 'wb') as f:\n"
+            "        f.write(b'x')\n"
+            "    atomic_write_bytes(p, b'ok')\n"
+        ),
+        filename="plotting.py",
+    )
+    _, bad_violations = audit_repository(root)
+    assert any("write_bytes" in v for v in bad_violations)
+    assert any("write_text" in v for v in bad_violations)
+    assert any("open()" in v for v in bad_violations)
+
+
+def test_top_level_heavy_imports_blocked_in_core_and_plugins_except_type_checking(
+    tmp_path: Path,
+) -> None:
+    root = _init_repo(tmp_path)
+    core_dir = root / "engine" / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    (core_dir / "bad_core.py").write_text("import numpy as np\n", encoding="utf-8")
+    _write_engine_plugin(
+        root,
+        "uvvis",
+        (
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n"
+            "    import pandas as pd\n"
+            "import matplotlib.pyplot as plt\n"
+            "def lazy():\n"
+            "    import importlib\n"
+            "    importlib.import_module('numpy')\n"
+        ),
+        filename="analysis.py",
+    )
+    _, violations = audit_repository(root)
+    assert any("engine/core/bad_core.py" in v and "numpy" in v for v in violations)
+    assert any("analysis.py" in v and "matplotlib.pyplot" in v for v in violations)
+    assert not any("pandas" in v for v in violations)
+
+
+def test_engine_json_dumps_stdout_writes_and_dynamic_imports(tmp_path: Path) -> None:
+    root = _init_repo(tmp_path)
+    engine_dir = root / "engine"
+    engine_dir.mkdir(parents=True, exist_ok=True)
+    (engine_dir / "wire.py").write_text(
+        (
+            "import json\n"
+            "import os\n"
+            "import sys\n"
+            "def bad(x):\n"
+            "    sys.stdout.write('oops')\n"
+            "    os.write(1, b'oops')\n"
+            "    return json.dumps(x)\n"
+            "def ok(x):\n"
+            "    return json.dumps(x, allow_nan=False)\n"
+        ),
+        encoding="utf-8",
+    )
+    _write_engine_plugin(
+        root,
+        "uvvis",
+        (
+            "import importlib\n"
+            "def f(name):\n"
+            "    importlib.import_module('socket')\n"
+            "    __import__('http.server')\n"
+            "    importlib.import_module('engine.plugins.eis')\n"
+            "    importlib.import_module(name)\n"
+            "    importlib.import_module('numpy')\n"
+        ),
+    )
+    _, violations = audit_repository(root)
+    assert any("sys.stdout.write" in v for v in violations)
+    assert any("os.write(1, ...)" in v for v in violations)
+    assert any("allow_nan=False" in v for v in violations)
+    assert any("dynamic import 'socket'" in v for v in violations)
+    assert any("dynamic import 'http.server'" in v for v in violations)
+    assert any("cross-plugin dynamic import 'engine.plugins.eis'" in v for v in violations)
+    assert any("non-literal dynamic import" in v for v in violations)
+    assert not any("dynamic import 'numpy'" in v for v in violations)
