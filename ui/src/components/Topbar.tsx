@@ -8,8 +8,10 @@ import {
   Save,
   ScrollText,
   Sun,
+  Upload,
   Undo2,
 } from "lucide-react";
+import { getBridge } from "../core/bridge";
 import { useWorkbenchStore } from "../core/store";
 
 export function Topbar() {
@@ -27,8 +29,32 @@ export function Topbar() {
   const saveProject = useWorkbenchStore((s) => s.saveProject);
   const restartEngine = useWorkbenchStore((s) => s.restartEngine);
   const openLogs = useWorkbenchStore((s) => s.openLogs);
+  const pushToast = useWorkbenchStore((s) => s.pushToast);
   const undo = useWorkbenchStore((s) => s.undo);
   const redo = useWorkbenchStore((s) => s.redo);
+
+  const checkForUpdates = async () => {
+    try {
+      const { check } = await import("@tauri-apps/plugin-updater");
+      const update = await check();
+      if (!update) {
+        pushToast("info", "O Kenthy já está atualizado.");
+        return;
+      }
+      if (!globalThis.confirm(`Instalar a atualização ${update.version} do Kenthy?`)) {
+        await update.close();
+        return;
+      }
+
+      pushToast("info", `Baixando a atualização ${update.version}...`);
+      await update.downloadAndInstall();
+      const { relaunch } = await import("@tauri-apps/plugin-process");
+      await relaunch();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      pushToast("error", `Falha ao verificar ou instalar atualização: ${message}`);
+    }
+  };
 
   const statusLabel =
     engineStatus === "connected"
@@ -117,6 +143,18 @@ export function Topbar() {
           <RotateCw size={13} />
           <span>Reiniciar motor</span>
         </button>
+
+        {getBridge().isNative() && (
+          <button
+            className="btn"
+            type="button"
+            onClick={() => void checkForUpdates()}
+            title="Verificar atualizações"
+          >
+            <Upload size={13} />
+            <span>Atualizações</span>
+          </button>
+        )}
 
         <button
           className="btn btn-icon"
