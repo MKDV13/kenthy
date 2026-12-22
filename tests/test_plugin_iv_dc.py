@@ -24,13 +24,17 @@ import numpy as np
 import pytest
 from jsonschema import Draft202012Validator
 
+from engine.core import tabular as core_tabular
+from engine.plugins.iv_dc import parser as iv_parser
 from engine.plugins.iv_dc.analysis import (
     analyze_hysteresis_on_grid,
     compute_differential_conductance,
+    compute_linear_residuals,
     compute_rectification_ratio,
     extract_opv_parameters,
     fit_ohmic_regime,
     prepare_semilog,
+    summarize_opv_comparison,
 )
 from engine.plugins.iv_dc.parser import parse_iv_bytes
 from engine.plugins.iv_dc.plotting import render_iv_figure
@@ -310,13 +314,25 @@ def test_oracle_parity_against_lab_suite_iv_core(tmp_path: Path) -> None:
     act_h = analyze_hysteresis_on_grid(v_grid, i_fwd, i_rev, area_cm2=0.25)
     exp_h = iv_core.analisar_histerese_iv(v_grid, i_fwd, i_rev, area_cm2=0.25)
 
-    # 5) Single-sweep OPV (Voc ≈ 0.79 V inside [-0.2, 1.0])
+    # 5) Linear residuals (with and without intercept)
+    v_res = np.linspace(-2.0, 2.0, 41)
+    i_res = 2e-4 * v_res + 3e-5 * (v_res**3) + 1e-5
+    act_res_int = compute_linear_residuals(v_res, i_res, geom_factor=5.1, include_intercept=True)
+    exp_res_int = iv_core.calcular_residuo_linear_iv(
+        v_res, i_res, fator_geom=5.1, incluir_intercepto=True
+    )
+    act_res_0 = compute_linear_residuals(v_res, i_res, geom_factor=5.1, include_intercept=False)
+    exp_res_0 = iv_core.calcular_residuo_linear_iv(
+        v_res, i_res, fator_geom=5.1, incluir_intercepto=False
+    )
+
+    # 6) Single-sweep OPV (Voc ≈ 0.79 V inside [-0.2, 1.0])
     v_pv = np.linspace(-0.2, 1.0, 121)
     i_pv = (-15.0 + 1e-5 * (np.exp(18.0 * v_pv) - 1.0)) * 1e-3 * 0.1
     act_pv = extract_opv_parameters(v_pv, i_pv, area_cm2=0.1, irradiance=100.0)
     exp_pv = iv_core.extrair_parametros_fotovoltaicos(v_pv, i_pv, area_cm2=0.1, irradiancia=100.0)
 
-    # 6) Cyclic OPV
+    # 7) Cyclic OPV
     v_pv_cyc = np.concatenate([v_pv, v_pv[::-1]])
     i_pv_cyc = np.concatenate([i_pv, i_pv[::-1] * 0.96])
     act_cyc = extract_opv_parameters(v_pv_cyc, i_pv_cyc, area_cm2=0.1, irradiance=100.0)
@@ -350,6 +366,24 @@ def test_oracle_parity_against_lab_suite_iv_core(tmp_path: Path) -> None:
             "max_opening_a": act_h["max_opening_a"],
             "area_w_cm2": act_h["area_histerese_w_cm2"],
             "norm_pct": act_h["normalized_hysteresis_pct"],
+        },
+        "linear_residuals_intercept": {
+            "residuals_a": act_res_int["residuals_a"],
+            "residuals_rel_pct": act_res_int["residuals_rel_pct"],
+            "rmse_a": act_res_int["rmse_a"],
+            "max_abs_residual_a": act_res_int["max_abs_residual_a"],
+            "v_max_residual_v": act_res_int["v_max_residual_v"],
+            "non_linearity_pct": act_res_int["non_linearity_pct"],
+        },
+        "linear_residuals_origin": {
+            "residuals_a": act_res_0["residuals_a"],
+            "residuals_rel_pct": act_res_0["residuals_rel_pct"],
+            "rmse_a": act_res_0["rmse_a"],
+            "max_abs_residual_a": act_res_0["max_abs_residual_a"],
+            "v_max_residual_v": act_res_0["v_max_residual_v"],
+            "non_linearity_pct": act_res_0["non_linearity_pct"],
+            "slope": act_res_0["fit"]["slope_a_per_v"],
+            "r2": act_res_0["fit"]["r2"],
         },
         "opv_single": {
             "j_sc": act_pv["metrics"]["j_sc_ma_cm2"],
@@ -398,6 +432,24 @@ def test_oracle_parity_against_lab_suite_iv_core(tmp_path: Path) -> None:
             "max_opening_a": exp_h["abertura_max_a"],
             "area_w_cm2": exp_h["area_histerese_w_cm2"],
             "norm_pct": exp_h["histerese_normalizada_pct"],
+        },
+        "linear_residuals_intercept": {
+            "residuals_a": [float(x) for x in exp_res_int["residuo_a"]],
+            "residuals_rel_pct": [float(x) for x in exp_res_int["residuo_rel_pct"]],
+            "rmse_a": exp_res_int["rmse_a"],
+            "max_abs_residual_a": exp_res_int["residuo_max_abs_a"],
+            "v_max_residual_v": exp_res_int["v_residuo_max_v"],
+            "non_linearity_pct": exp_res_int["nao_linearidade_pct"],
+        },
+        "linear_residuals_origin": {
+            "residuals_a": [float(x) for x in exp_res_0["residuo_a"]],
+            "residuals_rel_pct": [float(x) for x in exp_res_0["residuo_rel_pct"]],
+            "rmse_a": exp_res_0["rmse_a"],
+            "max_abs_residual_a": exp_res_0["residuo_max_abs_a"],
+            "v_max_residual_v": exp_res_0["v_residuo_max_v"],
+            "non_linearity_pct": exp_res_0["nao_linearidade_pct"],
+            "slope": exp_res_0["fit"]["slope"],
+            "r2": exp_res_0["fit"]["r2"],
         },
         "opv_single": {
             "j_sc": exp_pv["j_sc_ma_cm2"],
@@ -828,6 +880,7 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
         )
         lin = recv_result("lin")
         assert lin["ohmic"]["n_points"] == len(v_arr)
+        assert lin["linear_residuals"]["n_points"] == len(v_arr)
         _assert_no_non_finite(lin)
 
         send(
@@ -948,3 +1001,188 @@ def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:
             f"{failure}\nRPC stdout: {''.join(stdout_lines)!r}\n"
             f"RPC stderr: {''.join(stderr_chunks)!r}"
         ) from failure
+
+
+def test_parser_uses_core_tabular_and_handles_edge_dialects() -> None:
+    assert iv_parser.decode_bytes_safe is core_tabular.decode_bytes_safe
+    assert iv_parser.parse_float_token is core_tabular.parse_float_token
+    assert iv_parser.detect_dialect_and_block is core_tabular.detect_dialect_and_block
+    assert iv_parser.split_line is core_tabular.split_line
+    assert iv_parser.dedupe_headers is core_tabular.dedupe_headers
+    assert iv_parser.merge_header_unit_tokens is core_tabular.merge_header_unit_tokens
+    assert iv_parser.is_overflow_token is core_tabular.is_overflow_token
+    assert iv_parser.split_stem_and_ext is core_tabular.split_stem_and_ext
+
+    # Pipe-delimited + Fortran D exponent + OFLO overflow marker
+    pipe_bytes = (
+        "Voltage (V)|Current (A)\n"
+        "-1.0|-1.5D-3\n"
+        "0.0|0.0D+0\n"
+        "0.5|OFLO\n"
+        "1.0|1.5D-3\n"
+    ).encode("utf-8")
+    ds_pipe = parse_iv_bytes(pipe_bytes, "pipe_fortran.dat")
+    DATASET_VALIDATOR.validate(ds_pipe)
+    s_pipe = _series_map(ds_pipe)
+    assert ds_pipe["metadata"]["sep_used"] == "|"
+    assert ds_pipe["metadata"]["n_overflow_discarded"] == 1
+    assert np.allclose(s_pipe["voltage"], [-1.0, 0.0, 1.0])
+    assert np.allclose(s_pipe["current"], [-1.5e-3, 0.0, 1.5e-3])
+
+    # CP1252 encoded Portuguese header with decimal comma
+    cp1252_bytes = (
+        "Tensão (mV);Corrente (µA)\n"
+        "-500;-5,0\n"
+        "0;0,0\n"
+        "500;5,0\n"
+    ).encode("cp1252")
+    ds_cp = parse_iv_bytes(cp1252_bytes, "amostra_cp1252.csv")
+    DATASET_VALIDATOR.validate(ds_cp)
+    assert ds_cp["metadata"]["encoding_used"] == "cp1252"
+    assert np.allclose(_series_map(ds_cp)["voltage"], [-0.5, 0.0, 0.5])
+
+    # UTF-16 LE with BOM
+    utf16_bytes = (
+        "Voltage (V)\tCurrent (mA)\n"
+        "-1.0\t-2.0\n"
+        "0.0\t0.0\n"
+        "1.0\t2.0\n"
+    ).encode("utf-16")
+    ds_u16 = parse_iv_bytes(utf16_bytes, "amostra_utf16.tsv")
+    DATASET_VALIDATOR.validate(ds_u16)
+    assert ds_u16["metadata"]["encoding_used"] == "utf-16"
+    assert np.allclose(_series_map(ds_u16)["current"], [-2e-3, 0.0, 2e-3])
+
+
+def test_compute_linear_residuals_behavior_and_json_safety() -> None:
+    v = np.linspace(-2.0, 2.0, 41)
+    i_lin = 1e-3 * v + 2e-4
+    res_exact = compute_linear_residuals(v, i_lin, include_intercept=True)
+    assert res_exact["n_points"] == len(v)
+    assert res_exact["rmse_a"] == pytest.approx(0.0, abs=1e-15)
+    assert res_exact["non_linearity_pct"] == pytest.approx(0.0, abs=1e-12)
+    assert res_exact["max_abs_residual_a"] == pytest.approx(0.0, abs=1e-15)
+    assert res_exact["mean_residual_a"] == pytest.approx(0.0, abs=1e-15)
+    assert res_exact["std_residual_a"] == pytest.approx(0.0, abs=1e-15)
+
+    # Window + outlier mask excludes spike and nonlinear region
+    i_nl = np.where(v >= 0.0, 1e-3 * v, 1e-4 * v)
+    mask = [False] * len(v)
+    i_nl[30] = 0.25
+    mask[30] = True
+    res_win = compute_linear_residuals(
+        v, i_nl, outlier_mask=mask, v_min=0.0, v_max=2.0, include_intercept=False
+    )
+    assert res_win["n_masked_excluded"] == 1
+    assert res_win["include_intercept"] is False
+    assert res_win["fit"]["intercept_a"] == 0.0
+    assert res_win["fit"]["r_ohms"] == pytest.approx(1000.0, rel=1e-9)
+    assert res_win["rmse_a"] == pytest.approx(0.0, abs=1e-15)
+
+    # Nonlinear curve with intercept yields positive residuals and valid JSON
+    i_cubic = 1e-3 * v + 2e-4 * (v**3)
+    res_nl = compute_linear_residuals(v, i_cubic, include_intercept=True)
+    assert res_nl["rmse_a"] > 0.0
+    assert res_nl["non_linearity_pct"] > 0.0
+    assert len(res_nl["residuals_a"]) == len(v)
+    assert len(res_nl["residuals_rel_pct"]) == len(v)
+    _assert_no_non_finite(res_nl)
+    json.dumps(res_nl, allow_nan=False)
+
+    with pytest.raises(ValueError):
+        compute_linear_residuals([1.0, 1.0], [2.0, 3.0])
+
+
+def test_batch_process_opv_comparison_and_linear_residuals() -> None:
+    from engine.plugins.iv_dc.plugin import handle_action
+
+    v = np.linspace(-0.2, 1.0, 61)
+    area_cm2 = 0.1
+    i_cell_a = (-12.0 + 1e-5 * (np.exp(16.0 * v) - 1.0)) * 1e-3 * area_cm2
+    i_cell_b = (-18.0 + 1e-5 * (np.exp(18.0 * v) - 1.0)) * 1e-3 * area_cm2
+    i_dark = 1e-6 * (np.exp(10.0 * v) - 1.0)
+
+    def _to_csv(currs: np.ndarray) -> str:
+        return "Voltage (V),Current (A)\n" + "\n".join(
+            f"{vx:.6f},{ix:.8e}" for vx, ix in zip(v, currs, strict=True)
+        )
+
+    res_both = handle_action(
+        "batch_process",
+        {
+            "mode": "both",
+            "analysis_options": {"area_cm2": area_cm2, "irradiance": 100.0},
+            "items": [
+                {"name": "cell_a.csv", "content_text": _to_csv(i_cell_a)},
+                {"name": "cell_b.csv", "content_text": _to_csv(i_cell_b)},
+                {"name": "dark.csv", "content_text": _to_csv(i_dark)},
+                {"name": "broken.csv", "content_text": "foo,bar\nbaz,qux\n"},
+            ],
+        },
+        lambda *_args: None,
+        threading.Event(),
+    )
+    assert res_both["summary"]["total"] == 4
+    assert res_both["summary"]["succeeded"] == 3
+    assert res_both["summary"]["failed"] == 1
+    assert "linear_residuals" in res_both["results"][0]["result"]["linear"]
+
+    comp = res_both["opv_comparison"]
+    assert comp["available"] is True
+    assert comp["n_total"] == 4
+    assert comp["n_valid_pv"] == 2
+    assert comp["n_dark"] == 1
+    assert comp["n_partial"] == 0
+    assert comp["n_failed"] == 1
+    assert comp["champion"]["name"] == "cell_b"
+    assert [r["name"] for r in comp["ranking_by_pce"]] == ["cell_b", "cell_a"]
+    assert comp["statistics"]["pce_pct"]["n"] == 2
+    assert comp["statistics"]["pce_pct"]["max"] == pytest.approx(
+        comp["champion"]["pce_pct"], rel=1e-12
+    )
+    assert comp["statistics"]["pce_pct"]["std"] > 0.0
+    _assert_no_non_finite(res_both)
+    json.dumps(res_both, allow_nan=False)
+
+    # All-dark / all-failed edge case produces zero NaNs and champion=None
+    empty_comp = summarize_opv_comparison(
+        [
+            {"index": 0, "name": "failed", "opv": None, "error": "bad file"},
+            {
+                "index": 1,
+                "name": "dark",
+                "opv": extract_opv_parameters(v, i_dark, area_cm2=area_cm2, irradiance=100.0),
+            },
+        ]
+    )
+    assert empty_comp["available"] is False
+    assert empty_comp["champion"] is None
+    assert empty_comp["ranking_by_pce"] == []
+    assert empty_comp["n_dark"] == 1
+    assert empty_comp["n_failed"] == 1
+    assert empty_comp["statistics"]["pce_pct"]["n"] == 0
+    assert empty_comp["statistics"]["pce_pct"]["mean"] is None
+    _assert_no_non_finite(empty_comp)
+    json.dumps(empty_comp, allow_nan=False)
+
+    # Mode='opv' with per-item irradiance override works additively
+    res_opv = handle_action(
+        "batch_process",
+        {
+            "mode": "opv",
+            "analysis_options": {"area_cm2": area_cm2, "irradiance": 100.0},
+            "items": [
+                {
+                    "name": "half_sun",
+                    "voltage": v.tolist(),
+                    "current": i_cell_a.tolist(),
+                    "irradiance": 50.0,
+                }
+            ],
+        },
+        lambda *_args: None,
+        threading.Event(),
+    )
+    assert res_opv["opv_comparison"]["champion"]["irradiance_mw_cm2"] == pytest.approx(50.0)
+    json.dumps(res_opv, allow_nan=False)
+

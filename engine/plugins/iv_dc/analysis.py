@@ -9,6 +9,8 @@ All returned scalars are strictly finite floats or ``None`` (never NaN/Inf).
 from __future__ import annotations
 
 import math
+import statistics
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from engine.plugins.iv_dc.parser import classify_sweep
@@ -232,6 +234,88 @@ def fit_ohmic_regime(
             "current_fit_a": [float(x) for x in i_fit],
             "residuals_a": [float(x) for x in residuals],
         },
+    }
+
+
+def compute_linear_residuals(
+    v: np.ndarray | list[float],
+    i: np.ndarray | list[float],
+    *,
+    outlier_mask: np.ndarray | list[bool] | None = None,
+    sweep_sign: np.ndarray | list[float] | None = None,
+    v_min: float | None = None,
+    v_max: float | None = None,
+    branch: str = "all",
+    include_intercept: bool = True,
+    geom_factor: float | None = None,
+    thickness_cm: float | None = None,
+    area_cm2: float | None = None,
+) -> dict[str, Any]:
+    """Compute residuals ``ΔI = I - I_linear`` relative to the linear ohmic fit."""
+    import numpy as np  # noqa: PLC0415
+
+    v_arr = np.asarray(v, dtype=float)
+    i_arr = np.asarray(i, dtype=float)
+    out_arr = np.asarray(outlier_mask, dtype=bool) if outlier_mask is not None else None
+    sign_arr = np.asarray(sweep_sign, dtype=float) if sweep_sign is not None else None
+
+    v_ok, i_ok, _ = _apply_filters(
+        v_arr,
+        i_arr,
+        outlier_mask=out_arr,
+        sweep_sign=sign_arr,
+        v_min=v_min,
+        v_max=v_max,
+        branch=branch,
+    )
+    if len(v_ok) < 2 or float(np.ptp(v_ok)) <= 1e-15:
+        raise ValueError(
+            "São necessários pelo menos 2 pontos distintos de tensão para o resíduo linear."
+        )
+
+    fit = fit_ohmic_regime(
+        v_arr,
+        i_arr,
+        outlier_mask=out_arr,
+        sweep_sign=sign_arr,
+        v_min=v_min,
+        v_max=v_max,
+        branch=branch,
+        include_intercept=include_intercept,
+        geom_factor=geom_factor,
+        thickness_cm=thickness_cm,
+        area_cm2=area_cm2,
+    )
+
+    order = np.argsort(v_ok)
+    v_ord = v_ok[order]
+    i_ord = i_ok[order]
+    i_fit = np.asarray(fit["fit_curve"]["current_fit_a"], dtype=float)
+    residuals = i_ord - i_fit
+    scale_i = max(1e-15, float(np.max(np.abs(i_ord))))
+    residuals_rel_pct = (residuals / scale_i) * 100.0
+    rmse_a = float(np.sqrt(np.mean(residuals**2)))
+    idx_max = int(np.argmax(np.abs(residuals)))
+    non_lin_pct = float((rmse_a / scale_i) * 100.0)
+    mean_res = float(np.mean(residuals))
+    std_res = float(np.std(residuals, ddof=0))
+
+    return {
+        "voltage_v": [float(x) for x in v_ord],
+        "current_a": [float(x) for x in i_ord],
+        "current_fit_a": [float(x) for x in i_fit],
+        "residuals_a": [float(x) for x in residuals],
+        "residuals_rel_pct": [float(x) for x in residuals_rel_pct],
+        "rmse_a": _finite_or_none(rmse_a),
+        "max_abs_residual_a": _finite_or_none(abs(residuals[idx_max])),
+        "v_max_residual_v": _finite_or_none(v_ord[idx_max]),
+        "non_linearity_pct": _finite_or_none(non_lin_pct),
+        "mean_residual_a": _finite_or_none(mean_res),
+        "std_residual_a": _finite_or_none(std_res),
+        "include_intercept": bool(include_intercept),
+        "n_points": int(len(v_ord)),
+        "n_masked_excluded": int(fit["n_masked_excluded"]),
+        "fit": fit,
     }
 
 
@@ -860,5 +944,154 @@ def extract_opv_parameters(
             "power_mw_cm2": [float(x) for x in power_mw_cm2],
             "q4_voltage_v": q4_v,
             "q4_power_mw_cm2": q4_p,
+        },
+    }
+
+
+_OPV_ROW_METRIC_KEYS = (
+    "j_sc_ma_cm2",
+    "v_oc_v",
+    "v_mp_v",
+    "j_mp_ma_cm2",
+    "p_max_mw_cm2",
+    "ff_pct",
+    "pce_pct",
+    "r_s_ohm_cm2",
+    "r_sh_ohm_cm2",
+    "area_cm2",
+    "irradiance_mw_cm2",
+)
+_OPV_STAT_METRIC_KEYS = (
+    "j_sc_ma_cm2",
+    "v_oc_v",
+    "v_mp_v",
+    "j_mp_ma_cm2",
+    "p_max_mw_cm2",
+    "ff_pct",
+    "pce_pct",
+    "r_s_ohm_cm2",
+    "r_sh_ohm_cm2",
+)
+
+
+def summarize_opv_comparison(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarize multi-curve OPV results into ranking, champion, and aggregate statistics."""
+    rows: list[dict[str, Any]] = []
+    valid_rows: list[dict[str, Any]] = []
+    n_valid_pv = 0
+    n_dark = 0
+    n_partial = 0
+    n_failed = 0
+
+    for pos, entry in enumerate(entries):
+        idx = int(entry.get("index", pos))
+        name = str(entry.get("name") or entry.get("label") or f"curva_{idx + 1}")
+        dataset_id = entry.get("dataset_id")
+        opv = entry.get("opv")
+        error = entry.get("error")
+
+        if error is not None or not isinstance(opv, Mapping):
+            n_failed += 1
+            row: dict[str, Any] = {
+                "index": idx,
+                "name": name,
+                "dataset_id": dataset_id,
+                "valid_pv": False,
+                "condition": "Inválida / Insuficiente",
+                "reason": str(error or "Análise OPV indisponível."),
+            }
+            for key in _OPV_ROW_METRIC_KEYS:
+                row[key] = None
+            rows.append(row)
+            continue
+
+        metrics_raw = opv.get("metrics") if isinstance(opv.get("metrics"), Mapping) else {}
+        valid_pv = bool(opv.get("valid_pv", False))
+        crossed_v0 = bool(opv.get("crossed_v0", False))
+        has_power = bool(opv.get("has_generated_power", False))
+        if valid_pv:
+            n_valid_pv += 1
+        elif crossed_v0 and not has_power:
+            n_dark += 1
+        else:
+            n_partial += 1
+
+        row = {
+            "index": idx,
+            "name": name,
+            "dataset_id": dataset_id,
+            "valid_pv": valid_pv,
+            "condition": str(opv.get("condition") or ("Iluminada (PV)" if valid_pv else "Parcial / Incompleta")),
+            "reason": str(opv.get("reason") or ""),
+        }
+        for key in _OPV_ROW_METRIC_KEYS:
+            row[key] = _finite_or_none(metrics_raw.get(key))
+        rows.append(row)
+        if valid_pv:
+            valid_rows.append(row)
+
+    stats_by_metric: dict[str, dict[str, int | float | None]] = {}
+    for key in _OPV_STAT_METRIC_KEYS:
+        vals = [
+            float(r[key])
+            for r in valid_rows
+            if r.get(key) is not None and math.isfinite(float(r[key]))
+        ]
+        if not vals:
+            stats_by_metric[key] = {
+                "n": 0,
+                "mean": None,
+                "std": None,
+                "median": None,
+                "min": None,
+                "max": None,
+            }
+            continue
+        stats_by_metric[key] = {
+            "n": len(vals),
+            "mean": _finite_or_none(statistics.fmean(vals)),
+            "std": _finite_or_none(statistics.stdev(vals) if len(vals) >= 2 else 0.0),
+            "median": _finite_or_none(statistics.median(vals)),
+            "min": _finite_or_none(min(vals)),
+            "max": _finite_or_none(max(vals)),
+        }
+
+    ranking_by_pce = sorted(
+        (
+            dict(r)
+            for r in valid_rows
+            if r.get("pce_pct") is not None and math.isfinite(float(r["pce_pct"]))
+        ),
+        key=lambda r: (
+            -float(r["pce_pct"]),
+            -(float(r["p_max_mw_cm2"]) if r.get("p_max_mw_cm2") is not None else -math.inf),
+            int(r["index"]),
+        ),
+    )
+    champion = dict(ranking_by_pce[0]) if ranking_by_pce else None
+
+    return {
+        "available": n_valid_pv > 0,
+        "n_total": len(rows),
+        "n_valid_pv": n_valid_pv,
+        "n_dark": n_dark,
+        "n_partial": n_partial,
+        "n_failed": n_failed,
+        "champion": champion,
+        "ranking_by_pce": ranking_by_pce,
+        "statistics": stats_by_metric,
+        "rows": rows,
+        "units": {
+            "j_sc": "mA/cm²",
+            "v_oc": "V",
+            "v_mp": "V",
+            "j_mp": "mA/cm²",
+            "p_max": "mW/cm²",
+            "ff": "%",
+            "pce": "%",
+            "r_s": "Ω·cm²",
+            "r_sh": "Ω·cm²",
+            "area": "cm²",
+            "irradiance": "mW/cm²",
         },
     }

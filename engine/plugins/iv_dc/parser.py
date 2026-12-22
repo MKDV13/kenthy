@@ -6,7 +6,6 @@ and strict JSON-safe output compatible with ``schemas/dataset.schema.json``.
 
 from __future__ import annotations
 
-import csv
 import importlib
 import io
 import logging
@@ -14,10 +13,20 @@ import math
 import re
 import unicodedata
 import uuid
-from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+
+from engine.core.tabular import (
+    decode_bytes_safe,
+    dedupe_headers,
+    detect_dialect_and_block,
+    is_overflow_token,
+    merge_header_unit_tokens,
+    parse_float_token,
+    split_line,
+    split_stem_and_ext,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -25,28 +34,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kenthy.plugins.iv_dc.parser")
 
-_RE_NUM_DOT = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?$")
-_RE_NUM_COMMA = re.compile(r"^[+-]?(?:\d+(?:,\d+)?|,\d+)(?:[eEdD][+-]?\d+)?$")
-_RE_THOUSAND_BR = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+,\d+(?:[eEdD][+-]?\d+)?$")
-_RE_THOUSAND_US = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+\.\d+(?:[eEdD][+-]?\d+)?$")
-_RE_INT_SCI = re.compile(r"^[+-]?\d+(?:[eEdD][+-]?\d+)?$")
-_RE_TIME_STAMP = re.compile(r"^\d{1,4}:\d{2}(?::\d{2}(?:[.,]\d+)?)?$")
-_RE_DATE_STAMP = re.compile(r"^\d{1,4}[/-]\d{1,2}[/-]\d{1,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$")
 _RE_UNIT_SECTION = re.compile(r"(?:\(([^)]+)\)|\[([^\]]+)\]|/\s*([a-zA-Zµμ]+)\s*$)")
-
-_OVERFLOW_TOKENS = frozenset({"oflo", "+oflo", "-oflo", "ovld", "overload", "overflow"})
-_NON_FINITE_TOKENS = _OVERFLOW_TOKENS | frozenset(
-    {"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
-)
-_NULL_TOKENS = frozenset({"", "null", "none", "na", "n/a", "---", "--", "-"}) | _NON_FINITE_TOKENS
-
-_BINARY_MAGIC_PREFIXES = (
-    b"\x89PNG\r\n\x1a\n",
-    b"%PDF-",
-    b"\xff\xd8\xff",
-    b"GIF8",
-    b"PK\x03\x04",
-)
 
 _VOLTAGE_LONG_ALIASES = (
     "source voltage",
@@ -206,163 +194,12 @@ def _norm_alias_token(text: str) -> str:
     return re.sub(r"[\s_\-\(\)\[\]]+", "", _strip_accents(str(text)).strip().casefold())
 
 
-def _split_stem_and_ext(filename: str) -> tuple[str, str]:
-    clean = str(filename or "").replace("\\", "/").split("/")[-1].strip()
-    if not clean:
-        return "Amostra", ""
-    base, dot, ext_cand = clean.rpartition(".")
-    if dot and base and 1 <= len(ext_cand) <= 5 and ext_cand.isalnum() and not ext_cand.isdigit():
-        return base, ext_cand.casefold()
-    return clean, ""
-
-
-def _is_bool_like(val: Any) -> bool:
-    if isinstance(val, bool):
-        return True
-    cls = type(val)
-    return cls.__module__ == "numpy" and cls.__name__ == "bool_"
-
-
-def _is_numpy_float(val: Any) -> bool:
-    cls = type(val)
-    return cls.__module__ == "numpy" and "float" in cls.__name__.lower()
-
-
-def _is_numpy_number(val: Any) -> bool:
-    cls = type(val)
-    if cls.__module__ != "numpy":
-        return False
-    name = cls.__name__.lower()
-    return any(tok in name for tok in ("int", "float", "uint"))
-
-
 def _normalize_signed_zeros(arr: np.ndarray) -> np.ndarray:
     import numpy as np  # noqa: PLC0415
 
     out = np.asarray(arr, dtype=float).copy()
     out[out == 0.0] = 0.0
     return out
-
-
-def _clean_token(val: Any) -> str:
-    s = str(val).strip().strip('"').strip("'")
-    return s.replace("\ufeff", "").replace("\xa0", "").replace("\u200b", "").replace("−", "-").strip()
-
-
-def _is_overflow_token(val: Any) -> bool:
-    if val is None or _is_bool_like(val):
-        return False
-    return _clean_token(val).lower() in _OVERFLOW_TOKENS
-
-
-def _is_explicit_non_finite(val: Any) -> bool:
-    if val is None or _is_bool_like(val):
-        return False
-    if isinstance(val, float) or _is_numpy_float(val):
-        return math.isinf(float(val))
-    return _clean_token(val).lower() in _NON_FINITE_TOKENS
-
-
-def decode_bytes_safe(content: bytes, forced_encoding: str = "auto") -> tuple[str, str]:
-    """Decode text bytes safely across UTF-16, UTF-8-BOM, UTF-8, CP1252, and Latin-1."""
-    if not content:
-        return "", "utf-8"
-    if any(content.startswith(prefix) for prefix in _BINARY_MAGIC_PREFIXES):
-        raise ValueError("Arquivo binário não suportado como tabela de texto I×V.")
-
-    if forced_encoding and forced_encoding != "auto":
-        try:
-            text = content.decode(forced_encoding, errors="replace")
-        except LookupError as exc:
-            raise ValueError(f"Codificação '{forced_encoding}' desconhecida.") from exc
-        return text.replace("\r\n", "\n").replace("\r", "\n"), forced_encoding
-
-    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = content.decode("utf-16", errors="replace")
-        return text.replace("\r\n", "\n").replace("\r", "\n"), "utf-16"
-
-    if content.startswith(b"\xef\xbb\xbf"):
-        text = content.decode("utf-8-sig", errors="replace")
-        return text.replace("\r\n", "\n").replace("\r", "\n"), "utf-8-sig"
-
-    sample = content[: min(2048, len(content))]
-    null_ratio = sample.count(b"\x00") / max(1, len(sample))
-    if null_ratio > 0.20:
-        cand = "utf-16-le" if sample[1::2].count(b"\x00") >= sample[0::2].count(b"\x00") else "utf-16-be"
-        try:
-            text = content.decode(cand)
-            return text.replace("\r\n", "\n").replace("\r", "\n"), cand
-        except UnicodeDecodeError as exc:
-            logger.debug("UTF-16 heuristic failed (%s), falling back to UTF-8/CP1252", exc)
-
-    for enc in ("utf-8", "cp1252"):
-        try:
-            text = content.decode(enc)
-            return text.replace("\r\n", "\n").replace("\r", "\n"), enc
-        except UnicodeDecodeError as exc:
-            logger.debug("Decode with %s failed: %s", enc, exc)
-
-    text = content.decode("latin-1", errors="replace")
-    return text.replace("\r\n", "\n").replace("\r", "\n"), "latin-1"
-
-
-def _finite_float_or_nan(text: str) -> float:
-    try:
-        value = float(text)
-    except ValueError:
-        return math.nan
-    return value if math.isfinite(value) else math.nan
-
-
-def parse_float_token(val: Any, decimal: str = "auto") -> float:
-    """Parse a scientific numeric token supporting `.`/`,` decimals and Fortran `D` exponents."""
-    if val is None or _is_bool_like(val):
-        return math.nan
-    if isinstance(val, (int, float)) or _is_numpy_number(val):
-        fval = float(val)
-        return fval if math.isfinite(fval) else math.nan
-
-    s = _clean_token(val)
-    if not s or s.lower() in _NULL_TOKENS:
-        return math.nan
-
-    if ("d" in s or "D" in s) and re.search(r"\d[dD][+-]?\d+$", s):
-        s = re.sub(r"([0-9])[dD]([+-]?\d+)$", r"\1e\2", s)
-
-    if decimal == ".":
-        if "," not in s:
-            return _finite_float_or_nan(s)
-        if _RE_THOUSAND_US.match(s):
-            return _finite_float_or_nan(s.replace(",", ""))
-        if "." not in s and _RE_NUM_COMMA.match(s):
-            return _finite_float_or_nan(s.replace(",", "."))
-        return math.nan
-
-    if decimal == ",":
-        if _RE_THOUSAND_BR.match(s):
-            return _finite_float_or_nan(s.replace(".", "").replace(",", "."))
-        if "." not in s:
-            return _finite_float_or_nan(s.replace(",", "."))
-        if "," not in s and _RE_NUM_DOT.match(s):
-            return _finite_float_or_nan(s)
-        return math.nan
-
-    has_comma = "," in s
-    has_dot = "." in s
-    if not has_comma:
-        return _finite_float_or_nan(s)
-    if not has_dot:
-        if s.count(",") > 1 and re.match(r"^[+-]?\d{1,3}(?:,\d{3})+$", s):
-            return _finite_float_or_nan(s.replace(",", ""))
-        return _finite_float_or_nan(s.replace(",", "."))
-
-    mantissa = re.split(r"[eE]", s)[0]
-    if mantissa.rfind(",") > mantissa.rfind("."):
-        if _RE_THOUSAND_BR.match(s):
-            return _finite_float_or_nan(s.replace(".", "").replace(",", "."))
-    elif _RE_THOUSAND_US.match(s):
-        return _finite_float_or_nan(s.replace(",", ""))
-    return math.nan
 
 
 def _convert_series_float(series: pd.Series, decimal: str = "auto") -> pd.Series:
@@ -410,245 +247,6 @@ def _normalize_numeric_columns(df_raw: pd.DataFrame, decimal: str) -> tuple[pd.D
         else:
             df_out[name] = raw_col.map(lambda v: "" if pd.isna(v) else str(v).strip())
     return df_out, numeric_cols
-
-
-def _split_line(line: str, sep: str) -> list[str]:
-    if sep == r"\s+":
-        return [t.strip() for t in re.split(r"\s+", line.strip()) if t.strip()]
-    try:
-        reader = csv.reader([line], delimiter=sep, quotechar='"', skipinitialspace=True)
-        return [t.strip() for t in next(reader)]
-    except csv.Error:
-        return [t.strip() for t in line.split(sep)]
-
-
-def _merge_header_unit_tokens(header_tokens: list[str], data_cols: int) -> list[str] | None:
-    if len(header_tokens) <= data_cols or data_cols <= 0:
-        return None
-    merged: list[str] = []
-    for tok in header_tokens:
-        clean = tok.strip()
-        is_unit = bool(re.match(r"^[\(\[][^\]\)]{1,14}[\)\]]$", clean))
-        if is_unit and merged:
-            merged[-1] = f"{merged[-1]} {clean}".strip()
-        else:
-            merged.append(clean)
-    return merged if len(merged) == data_cols else None
-
-
-def _is_neutral_token(token: str) -> bool:
-    return (
-        not token
-        or token.lower() in _NULL_TOKENS
-        or bool(_RE_TIME_STAMP.match(token))
-        or bool(_RE_DATE_STAMP.match(token))
-    )
-
-
-def _token_compatible(token: str, decimal: str) -> tuple[bool, bool]:
-    t = _clean_token(token)
-    if _is_neutral_token(t):
-        return True, False
-    if _RE_INT_SCI.match(t):
-        return True, False
-    if decimal == ".":
-        if _RE_NUM_DOT.match(t) or _RE_THOUSAND_US.match(t):
-            return True, ("." in t)
-        return False, False
-    if _RE_NUM_COMMA.match(t) or _RE_THOUSAND_BR.match(t):
-        return True, ("," in t)
-    return False, False
-
-
-def _evaluate_numeric_line(line: str, sep: str, decimal: str) -> tuple[bool, int, int, int]:
-    stripped = line.strip()
-    if not stripped or stripped.startswith(("#", "!", "//")):
-        return False, 0, 0, 0
-    tokens = _split_line(stripped, sep)
-    useful = tokens[:-1] if (len(tokens) > 3 and tokens[-1] == "") else tokens
-    if len(useful) < 2:
-        return False, len(useful), 0, 0
-
-    n_num = 0
-    n_explicit_nf = 0
-    n_dec_evid = 0
-    for tok in useful:
-        ok, evid = _token_compatible(tok, decimal)
-        if not ok:
-            return False, len(useful), 0, 0
-        t = _clean_token(tok)
-        if not _is_neutral_token(t):
-            n_num += 1
-        elif _is_explicit_non_finite(t):
-            n_explicit_nf += 1
-        if evid:
-            n_dec_evid += 1
-
-    if n_num < 2 and not (n_num >= 1 and n_explicit_nf >= 1):
-        return False, len(useful), n_num, n_dec_evid
-    return True, len(useful), n_num, n_dec_evid
-
-
-def _is_partial_empty_data_line(line: str, sep: str, decimal: str) -> bool:
-    stripped = line.strip()
-    if not stripped or stripped.startswith(("#", "!", "//")):
-        return False
-    tokens = _split_line(stripped, sep)
-    useful = tokens[:-1] if (len(tokens) > 3 and tokens[-1] == "") else tokens
-    if len(useful) < 2 or _is_neutral_token(_clean_token(useful[0])):
-        return False
-    n_num = 0
-    n_empty = 0
-    for tok in useful:
-        ok, _ = _token_compatible(tok, decimal)
-        if not ok:
-            return False
-        if _is_neutral_token(_clean_token(tok)):
-            n_empty += 1
-        else:
-            n_num += 1
-    return n_num >= 1 and n_empty >= 1
-
-
-def _dedupe_headers(raw_headers: list[str]) -> list[str]:
-    out: list[str] = []
-    seen: dict[str, int] = {}
-    for idx, raw in enumerate(raw_headers):
-        name = str(raw).strip().strip('"').strip("'")
-        if not name or name.lower().startswith("unnamed"):
-            name = f"Col_{idx + 1}"
-        count = seen.get(name, 0) + 1
-        seen[name] = count
-        out.append(name if count == 1 else f"{name}_{count}")
-    return out
-
-
-def _find_first_numeric_row(lines: list[str], start_idx: int, sep: str, dec: str) -> int | None:
-    limit = min(len(lines), start_idx + 250)
-    for i in range(start_idx, limit):
-        ok1, c1, _, _ = _evaluate_numeric_line(lines[i], sep, dec)
-        if not ok1:
-            continue
-        confirmations = 1
-        seen = 0
-        j = i + 1
-        while j < len(lines) and seen < 5:
-            if lines[j].strip():
-                seen += 1
-                ok_j, c_j, _, _ = _evaluate_numeric_line(lines[j], sep, dec)
-                if ok_j and abs(c_j - c1) <= 1:
-                    confirmations += 1
-            j += 1
-        if confirmations >= min(3, 1 + seen):
-            return i
-    return None
-
-
-def _find_header_above(
-    lines: list[str], first_num_idx: int, search_start: int, sep: str, dec: str, col_modal: int
-) -> tuple[int, bool]:
-    for h in range(first_num_idx - 1, max(-1, search_start - 1), -1):
-        if not lines[h].strip():
-            continue
-        ok_h, _, _, _ = _evaluate_numeric_line(lines[h], sep, dec)
-        if ok_h:
-            break
-        if _is_partial_empty_data_line(lines[h], sep, dec):
-            continue
-        for sep_h in (sep, ",", ";", "\t", r"\s+"):
-            toks_h = _split_line(lines[h], sep_h)
-            if toks_h and toks_h[-1] == "":
-                toks_h = toks_h[:-1]
-            toks_adj = _merge_header_unit_tokens(toks_h, col_modal) or toks_h
-            if len(toks_adj) >= 2 and (sep_h == sep or abs(len(toks_adj) - col_modal) <= 2):
-                return h, True
-        break
-    return first_num_idx, False
-
-
-def detect_dialect_and_block(
-    lines: list[str], sep_override: str = "auto", dec_override: str = "auto"
-) -> tuple[str, str, int, bool, int | None]:
-    """Detect delimiter, decimal mark, header row, and end of numeric block."""
-    if not lines:
-        return ",", ".", 0, False, None
-
-    marker_idx = next(
-        (
-            idx + 1
-            for idx, line in enumerate(lines)
-            if line.strip().lower() in ("[data]", "[dados]", "data:")
-            or line.strip().lower().startswith("end comments")
-        ),
-        None,
-    )
-    start_search = marker_idx if marker_idx is not None else 0
-    seps = [sep_override] if sep_override != "auto" else ["\t", ";", ",", r"\s+"]
-    decs = [dec_override] if dec_override != "auto" else [".", ","]
-
-    best_score = -1e9
-    best_cfg: tuple[str, str, int, bool, int | None] = (",", ".", start_search, True, None)
-
-    for sep_c in seps:
-        for dec_c in decs:
-            first_num = _find_first_numeric_row(lines, start_search, sep_c, dec_c)
-            if first_num is None:
-                continue
-
-            col_counts: list[int] = []
-            valid_rows = 0
-            tested_rows = 0
-            dec_evid_total = 0
-            end_idx: int | None = None
-            for k in range(first_num, len(lines)):
-                s_line = lines[k].strip()
-                if not s_line:
-                    continue
-                ok_k, ck, _, evk = _evaluate_numeric_line(s_line, sep_c, dec_c)
-                if tested_rows < 25:
-                    tested_rows += 1
-                    if ok_k:
-                        valid_rows += 1
-                        col_counts.append(ck)
-                        dec_evid_total += evk
-                if not ok_k and valid_rows >= 3:
-                    has_more = False
-                    ahead = 0
-                    m = k + 1
-                    while m < len(lines) and ahead < 10:
-                        if lines[m].strip():
-                            ahead += 1
-                            if _evaluate_numeric_line(lines[m], sep_c, dec_c)[0]:
-                                has_more = True
-                                break
-                        m += 1
-                    if not has_more:
-                        end_idx = k
-                        break
-
-            if valid_rows == 0 or not col_counts:
-                continue
-            counts = Counter(col_counts)
-            max_freq = max(counts.values())
-            col_modal = min(col for col, freq in counts.items() if freq == max_freq)
-            validity = valid_rows / max(1, tested_rows)
-            consistency = sum(1 for c in col_counts if c == col_modal) / len(col_counts)
-            score = (
-                validity * 100.0
-                + consistency * 40.0
-                + min(col_modal, 8) * 4.0
-                + dec_evid_total * 2.5
-                + (1.5 if sep_c in ("\t", ";", ",") else 0.0)
-                + (0.2 if dec_evid_total == 0 and dec_c == "." else 0.0)
-            )
-            header_idx, has_header = _find_header_above(
-                lines, first_num, start_search, sep_c, dec_c, col_modal
-            )
-            if score > best_score:
-                best_score = score
-                best_cfg = (sep_c, dec_c, header_idx, has_header, end_idx)
-
-    return best_cfg
 
 
 def map_iv_columns(columns: list[str]) -> dict[str, str | None]:
@@ -908,12 +506,12 @@ def _try_parse_labworks(content: bytes, options: ParseOptions) -> ParsedTable | 
     else:
         sep = ","
 
-    raw_cols = _split_line(hdr_line, sep)
+    raw_cols = split_line(hdr_line, sep)
     if raw_cols and raw_cols[-1] == "":
         raw_cols = raw_cols[:-1]
     if len(raw_cols) < 2:
         return None
-    cols = _dedupe_headers(raw_cols)
+    cols = dedupe_headers(raw_cols)
     n_cols = len(cols)
 
     candidates: list[list[str]] = []
@@ -924,7 +522,7 @@ def _try_parse_labworks(content: bytes, options: ParseOptions) -> ParsedTable | 
             continue
         if s.startswith("[") and s.endswith("]"):
             break
-        toks = _split_line(s, sep)
+        toks = split_line(s, sep)
         if len(toks) > n_cols and toks[-1] == "":
             toks = toks[:-1]
         if len(toks) < n_cols or any(t.strip() == "" for t in toks[:n_cols]):
@@ -999,7 +597,7 @@ def _extract_xls_sheet_table(sheet: Any) -> tuple[pd.DataFrame, int] | None:
         raw_hdr = [str(c).strip() for c in rows[hdr_idx]]
         non_empty_hdr = sum(1 for c in raw_hdr if c)
         if non_empty_hdr >= 2:
-            cols = _dedupe_headers(raw_hdr)
+            cols = dedupe_headers(raw_hdr)
             data_rows = rows[first_data:]
         else:
             cols = [f"Col_{c + 1}" for c in range(sheet.ncols)]
@@ -1093,14 +691,14 @@ def _try_mixed_table(content: bytes, options: ParseOptions) -> ParsedTable | Non
     if len(useful) < 2:
         return None
 
-    seps = [options.sep] if options.sep != "auto" else ["\t", ";", ",", r"\s+"]
+    seps = [options.sep] if options.sep != "auto" else ["\t", ";", ",", "|", r"\s+"]
     decs = [options.decimal] if options.decimal != "auto" else [".", ","]
     best: tuple[int, int, str, str, int, list[str], list[list[str]], bool] | None = None
 
     for sep in seps:
         tokenized: list[tuple[int, list[str]]] = []
         for idx, ln in useful:
-            toks = _split_line(ln, sep)
+            toks = split_line(ln, sep)
             if toks and toks[-1] == "":
                 toks = toks[:-1]
             tokenized.append((idx, toks))
@@ -1115,7 +713,7 @@ def _try_mixed_table(content: bytes, options: ParseOptions) -> ParsedTable | Non
         hdr_toks = [t.strip().strip('"').strip("'") for t in block[0][1]]
         numeric_hdr = sum(1 for tok in hdr_toks if math.isfinite(parse_float_token(tok, decs[0])))
         has_hdr = numeric_hdr < max(1, target_cols // 2)
-        cols = _dedupe_headers(hdr_toks) if has_hdr else [f"Col_{i + 1}" for i in range(target_cols)]
+        cols = dedupe_headers(hdr_toks) if has_hdr else [f"Col_{i + 1}" for i in range(target_cols)]
         rows = [t for _, t in (block[1:] if has_hdr else block)]
         df_cand = pd.DataFrame(rows, columns=cols, dtype=str)
         for dec in decs:
@@ -1166,23 +764,23 @@ def _parse_text_table(content: bytes, options: ParseOptions) -> ParsedTable | No
 
     hdr_names: list[str] | None = None
     if has_header and len(non_empty) >= 2:
-        data_toks = _split_line(non_empty[1], sep)
+        data_toks = split_line(non_empty[1], sep)
         if data_toks and data_toks[-1] == "":
             data_toks = data_toks[:-1]
-        hdr_toks = _split_line(non_empty[0], sep)
+        hdr_toks = split_line(non_empty[0], sep)
         if hdr_toks and hdr_toks[-1] == "":
             hdr_toks = hdr_toks[:-1]
-        merged = _merge_header_unit_tokens(hdr_toks, len(data_toks))
+        merged = merge_header_unit_tokens(hdr_toks, len(data_toks))
         if merged is not None:
             hdr_names = merged
         elif len(hdr_toks) < 2 or abs(len(hdr_toks) - len(data_toks)) >= 2:
-            for sh in (",", ";", "\t", r"\s+"):
+            for sh in (",", ";", "\t", "|", r"\s+"):
                 if sh == sep:
                     continue
-                alt = _split_line(non_empty[0], sh)
+                alt = split_line(non_empty[0], sh)
                 if alt and alt[-1] == "":
                     alt = alt[:-1]
-                alt_adj = _merge_header_unit_tokens(alt, len(data_toks)) or alt
+                alt_adj = merge_header_unit_tokens(alt, len(data_toks)) or alt
                 if len(alt_adj) >= 2 and abs(len(alt_adj) - len(data_toks)) <= 2:
                     hdr_names = alt_adj
                     break
@@ -1202,7 +800,7 @@ def _parse_text_table(content: bytes, options: ParseOptions) -> ParsedTable | No
                 hdr_names[i].strip() if i < len(hdr_names) and hdr_names[i].strip() else f"Col_{i + 1}"
                 for i in range(df_raw.shape[1])
             ]
-            df_raw.columns = _dedupe_headers(cols)
+            df_raw.columns = dedupe_headers(cols)
         else:
             df_raw = pd.read_csv(
                 io.StringIO("\n".join(non_empty)),
@@ -1215,7 +813,7 @@ def _parse_text_table(content: bytes, options: ParseOptions) -> ParsedTable | No
                 keep_default_na=False,
             )
             cols = [str(c) if has_header else f"Col_{i + 1}" for i, c in enumerate(df_raw.columns)]
-            df_raw.columns = _dedupe_headers(cols)
+            df_raw.columns = dedupe_headers(cols)
     except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
         logger.debug("read_csv failed for detected dialect (%s, %s): %s", sep, dec, exc)
         return None
@@ -1293,7 +891,7 @@ def parse_iv_bytes(
         raise ValueError(f"O arquivo '{filename}' está vazio.")
 
     opts = options or ParseOptions()
-    stem, ext = _split_stem_and_ext(filename)
+    stem, ext = split_stem_and_ext(filename)
 
     if ext == "xls":
         table = _parse_xls_keithley(content, filename, opts)
@@ -1348,7 +946,7 @@ def parse_iv_bytes(
             f"Menos de 2 pares válidos (Tensão, Corrente) encontrados em '{filename}'."
         )
 
-    n_overflow = int(sum(1 for val in table.df_raw[col_i] if _is_overflow_token(val)))
+    n_overflow = int(sum(1 for val in table.df_raw[col_i] if is_overflow_token(val)))
     v_ok = _normalize_signed_zeros(v_raw[valid_mask])
     i_ok = _normalize_signed_zeros(i_raw[valid_mask])
     t_ok = _normalize_signed_zeros(t_clean[valid_mask])

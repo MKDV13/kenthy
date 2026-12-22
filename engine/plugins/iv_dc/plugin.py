@@ -203,13 +203,13 @@ def _handle_analyze_linear(
     from engine.plugins.iv_dc.analysis import (  # noqa: PLC0415
         analyze_hysteresis,
         compute_differential_conductance,
+        compute_linear_residuals,
         compute_rectification_ratio,
-        fit_ohmic_regime,
         prepare_semilog,
     )
 
     try:
-        ohmic = fit_ohmic_regime(
+        linear_residuals = compute_linear_residuals(
             voltage,
             current,
             outlier_mask=outlier_mask,
@@ -222,6 +222,7 @@ def _handle_analyze_linear(
             thickness_cm=thickness_cm,
             area_cm2=area_cm2,
         )
+        ohmic = linear_residuals["fit"]
         emit_progress(45.0, "Preparando semi-log e razão de retificação...", "semilog")
         semilog = prepare_semilog(voltage, current, outlier_mask=outlier_mask)
         rect_v0 = v0_rect if (v0_rect is not None and v0_rect > 0.0) else max(
@@ -252,6 +253,7 @@ def _handle_analyze_linear(
     emit_progress(100.0, "Análise linear concluída.", "done")
     return {
         "ohmic": ohmic,
+        "linear_residuals": linear_residuals,
         "semilog": semilog,
         "rectification": rectification,
         "didv": didv,
@@ -498,6 +500,32 @@ def _safe_export_stem(label: str, idx: int) -> str:
     return cleaned or f"curva_{idx + 1}"
 
 
+def _build_opv_comparison_entries(batch_result: dict[str, Any]) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for res_item in batch_result.get("results", []):
+        payload = res_item.get("result") if isinstance(res_item.get("result"), dict) else {}
+        entries.append(
+            {
+                "index": res_item.get("index", len(entries)),
+                "name": payload.get("name") or res_item.get("item"),
+                "dataset_id": payload.get("dataset_id"),
+                "opv": payload.get("opv"),
+            }
+        )
+    for err_item in batch_result.get("errors", []):
+        entries.append(
+            {
+                "index": err_item.get("index", len(entries)),
+                "name": err_item.get("item"),
+                "dataset_id": None,
+                "opv": None,
+                "error": err_item.get("error"),
+            }
+        )
+    entries.sort(key=lambda entry: int(entry["index"]))
+    return entries
+
+
 def _handle_batch_process(
     params: dict[str, Any],
     emit_progress: ProgressEmitter,
@@ -591,6 +619,16 @@ def _handle_batch_process(
             "input_is_j": resolved["input_is_j"],
             "input_j_unit": resolved["input_j_unit"],
         }
+        if isinstance(item, dict):
+            for opt_key in (
+                "area_cm2",
+                "area_unit",
+                "irradiance",
+                "irradiance_unit",
+                "invert_current",
+            ):
+                if item.get(opt_key) is not None:
+                    common_params[opt_key] = item[opt_key]
 
         linear_res: dict[str, Any] | None = None
         opv_res: dict[str, Any] | None = None
@@ -652,11 +690,18 @@ def _handle_batch_process(
         init_message=f"Iniciando lote I×V ({len(raw_items)} item(ns))...",
         cancel_message="Processamento em lote I×V cancelado.",
     )
-    return {
+    response: dict[str, Any] = {
         **batch_result,
         "mode": mode_norm,
         "export_dir": str(export_dir_path) if export_dir_path is not None else None,
     }
+    if mode_norm in {"opv", "both"}:
+        from engine.plugins.iv_dc.analysis import summarize_opv_comparison  # noqa: PLC0415
+
+        response["opv_comparison"] = summarize_opv_comparison(
+            _build_opv_comparison_entries(batch_result)
+        )
+    return response
 
 
 def handle_action(
