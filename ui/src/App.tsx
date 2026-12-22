@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { getBridge } from "./core/bridge";
 import { useWorkbenchStore } from "./core/store";
 import { ExplorerPanel } from "./components/ExplorerPanel";
 import { InspectorPanel } from "./components/InspectorPanel";
@@ -34,6 +35,37 @@ export function App() {
   useEffect(() => {
     void initialize();
   }, [initialize]);
+
+  useEffect(() => {
+    const bridge = getBridge();
+    if (!bridge.isNative()) return;
+
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen("kenthy://window-close-requested", async () => {
+        const { isDirty } = useWorkbenchStore.getState();
+        if (
+          isDirty &&
+          !globalThis.confirm(
+            "Existem alterações não salvas no projeto atual. Deseja descartá-las e fechar o Kenthy?",
+          )
+        ) {
+          return;
+        }
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("confirm_close_window");
+      }).then((stopListening) => {
+        if (disposed) stopListening();
+        else unlisten = stopListening;
+      }),
+    );
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

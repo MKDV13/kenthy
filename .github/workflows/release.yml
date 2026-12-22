@@ -1,0 +1,145 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    name: Build and publish Windows installers
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Install UI dependencies
+        run: npm --prefix ui ci
+
+      - name: Build PyInstaller sidecar
+        run: python scripts/build_sidecar.py
+
+      - name: Prepare updater signing configuration
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Configure the TAURI_SIGNING_PRIVATE_KEY repository secret before publishing."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_UPDATER_PUBLIC_KEY)) {
+            throw "Configure the TAURI_UPDATER_PUBLIC_KEY repository variable before publishing."
+          }
+
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $expectedTag = "v$($config.version)"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Release tag '$env:GITHUB_REF_NAME' must match the configured version '$expectedTag'."
+          }
+
+          $overlay = @{
+            plugins = @{
+              updater = @{
+                pubkey = $env:TAURI_UPDATER_PUBLIC_KEY
+                endpoints = @("https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest.json")
+              }
+            }
+          }
+          $configPath = Join-Path $env:RUNNER_TEMP "tauri-updater.json"
+          $overlay | ConvertTo-Json -Depth 10 | Set-Content -Path $configPath -Encoding utf8
+          "TAURI_CONFIG_PATH=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build NSIS and MSI packages
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          & .\ui\node_modules\.bin\tauri.cmd build --config "$env:TAURI_CONFIG_PATH" --bundles nsis,msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create update manifest and SHA256SUMS
+        shell: pwsh
+        run: |
+          $bundleDir = Resolve-Path src-tauri/target/release/bundle
+          $nsisZip = Get-ChildItem -Path $bundleDir -Filter *.nsis.zip -File -Recurse | Select-Object -First 1
+          if (-not $nsisZip) { throw "Tauri did not produce the signed NSIS updater archive." }
+          $signatureFile = "$($nsisZip.FullName).sig"
+          if (-not (Test-Path $signatureFile)) { throw "Missing updater signature: $signatureFile" }
+
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = $env:GITHUB_REF_NAME
+          $assetName = [Uri]::EscapeDataString($nsisZip.Name)
+          $manifest = @{
+            version = $version
+            notes = "Kenthy $version"
+            pub_date = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = @{
+              "windows-x86_64" = @{
+                url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$assetName"
+                signature = (Get-Content $signatureFile -Raw).Trim()
+              }
+            }
+          }
+          $latestPath = Join-Path $bundleDir "latest.json"
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content -Path $latestPath -Encoding utf8
+
+          $assets = @(
+            Get-ChildItem -Path $bundleDir -File -Recurse |
+              Where-Object { $_.Extension -in @(".msi", ".exe", ".zip", ".sig") } |
+              ForEach-Object { $_.FullName }
+          )
+          $assets += $latestPath
+          $checksumLines = foreach ($asset in $assets) {
+            $hash = (Get-FileHash -Path $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path $asset -Leaf)"
+          }
+          $checksumPath = Join-Path $bundleDir "SHA256SUMS"
+          [System.IO.File]::WriteAllLines(
+            $checksumPath,
+            $checksumLines,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          $assets += $checksumPath
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $bundleDir = Resolve-Path src-tauri/target/release/bundle
+          $assets = @(
+            Get-ChildItem -Path $bundleDir -File -Recurse |
+              Where-Object { $_.Extension -in @(".msi", ".exe", ".zip", ".sig", ".json") -or $_.Name -eq "SHA256SUMS" } |
+              ForEach-Object { $_.FullName }
+          )
+          if ($assets.Count -lt 4) { throw "Expected installers, updater artifacts, and checksums to upload." }
+
+          $arguments = @(
+            "release", "create", $env:GITHUB_REF_NAME,
+            "--title", "Kenthy $env:GITHUB_REF_NAME",
+            "--notes", "Windows NSIS/MSI installers, signed updater archive, and SHA-256 checksums."
+          )
+          $arguments += $assets
+          & gh @arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

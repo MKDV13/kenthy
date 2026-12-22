@@ -271,9 +271,15 @@ fn shutdown_sidecar(app_handle: &AppHandle) {
     }
 }
 
+#[tauri::command]
+fn confirm_close_window(app: AppHandle) {
+    app.exit(0);
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -282,7 +288,12 @@ pub fn run() {
             let logs_dir = logging::init_logging(&data_dir);
 
             let app_handle = app.handle().clone();
-            let config = SidecarConfig::default_for(data_dir.clone());
+            let config = if cfg!(debug_assertions) {
+                SidecarConfig::default_for(data_dir.clone())
+            } else {
+                let resource_dir = app.path().resource_dir()?;
+                SidecarConfig::packaged_for(data_dir.clone(), resource_dir)
+            };
             let sidecar = Arc::new(SidecarManager::new(
                 config,
                 Arc::new(move |event| {
@@ -306,8 +317,18 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::Destroyed = event {
-                    shutdown_sidecar(window.app_handle());
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        if let Err(err) = window.emit("kenthy://window-close-requested", ()) {
+                            logging::log_error(
+                                "window",
+                                &format!("Failed to notify UI about close request: {err}"),
+                            );
+                        }
+                    }
+                    WindowEvent::Destroyed => shutdown_sidecar(window.app_handle()),
+                    _ => {}
                 }
             }
         })
@@ -323,6 +344,7 @@ pub fn run() {
             load_project_file,
             write_text_file,
             open_logs_dir,
+            confirm_close_window,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Kenthy Tauri application");

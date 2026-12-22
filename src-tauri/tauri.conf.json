@@ -35,11 +35,25 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "externalBin": ["binaries/kenthy-engine"],
+    "resources": {
+      "../schemas/plugin.schema.json": "schemas/plugin.schema.json",
+      "../engine/plugins/iv_dc": "engine/plugins/iv_dc",
+      "../engine/plugins/uv_vis": "engine/plugins/uv_vis"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "__KENTHY_UPDATER_PUBLIC_KEY__",
+      "endpoints": [
+        "https://github.com/MKDV13/kenthy/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

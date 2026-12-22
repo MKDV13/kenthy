@@ -206,6 +206,34 @@ impl SidecarConfig {
             data_dir,
         }
     }
+
+    pub fn packaged_for(data_dir: PathBuf, resource_dir: PathBuf) -> Self {
+        let target = env!("KENTHY_TARGET_TRIPLE");
+        let executable_name = format!(
+            "kenthy-engine-{target}{}",
+            std::env::consts::EXE_SUFFIX
+        );
+        let sidecar_path = resource_dir.join("binaries").join(executable_name);
+        Self {
+            python_override: Some(sidecar_path),
+            args: vec![
+                "--plugins-dir".to_string(),
+                resource_dir
+                    .join("engine")
+                    .join("plugins")
+                    .to_string_lossy()
+                    .into_owned(),
+                "--schema-path".to_string(),
+                resource_dir
+                    .join("schemas")
+                    .join("plugin.schema.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            working_dir: resource_dir,
+            data_dir,
+        }
+    }
 }
 
 type PendingSender = Sender<Result<Value, SidecarError>>;

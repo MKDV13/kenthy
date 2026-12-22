@@ -6,11 +6,13 @@ import io
 import json
 import logging
 import math
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 
+import engine.registry as registry
 from engine.logging_setup import setup_logging
 from engine.protocol import ErrorCode, RpcError, StdoutWriter, parse_request_line, serialize_message
 from engine.registry import PluginRegistry
@@ -160,3 +162,33 @@ def test_registry_orders_valid_plugins_and_isolates_failures(tmp_path: Path) -> 
         threading.Event(),
     )
     assert result == {"plugin": "alpha", "p": {"k": "v"}}
+
+
+def test_runtime_resources_prefer_pyinstaller_bundle_then_dev_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle_root = tmp_path / "bundle"
+    bundled_schema = bundle_root / "schemas" / "plugin.schema.json"
+    bundled_schema.parent.mkdir(parents=True)
+    bundled_schema.write_text("{}", encoding="utf-8")
+    dev_root = tmp_path / "dev"
+    dev_schema = dev_root / "schemas" / "plugin.schema.json"
+    dev_schema.parent.mkdir(parents=True)
+    dev_schema.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle_root), raising=False)
+    relative_schema = Path("schemas") / "plugin.schema.json"
+    assert registry._resolve_runtime_resource(relative_schema, dev_schema) == bundled_schema
+
+    monkeypatch.delattr(sys, "_MEIPASS")
+    executable_root = tmp_path / "executable"
+    executable_schema = executable_root / relative_schema
+    executable_schema.parent.mkdir(parents=True)
+    executable_schema.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(executable_root / "kenthy-engine.exe"))
+    assert registry._resolve_runtime_resource(relative_schema, dev_schema) == executable_schema
+
+    monkeypatch.setattr(sys, "frozen", False)
+    monkeypatch.setattr(registry, "_REPO_ROOT", dev_root)
+    assert registry._resolve_runtime_resource(relative_schema, dev_schema) == dev_schema

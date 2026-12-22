@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,8 +23,33 @@ ProgressEmitter = Callable[[float, str, str | None], None]
 ActionHandler = Callable[[str, dict[str, Any], ProgressEmitter, threading.Event], dict[str, Any]]
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PLUGINS_DIR = Path(__file__).resolve().parent / "plugins"
-DEFAULT_PLUGIN_SCHEMA_PATH = _REPO_ROOT / "schemas" / "plugin.schema.json"
+
+
+def _resolve_runtime_resource(relative_path: Path, dev_path: Path) -> Path:
+    """Resolve bundled data first, then fall back to the repository in development."""
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    if getattr(sys, "frozen", False):
+        roots.append(Path(sys.executable).resolve().parent)
+    roots.append(_REPO_ROOT)
+
+    for root in roots:
+        candidate = root / relative_path
+        if candidate.exists():
+            return candidate
+    return dev_path
+
+
+DEFAULT_PLUGINS_DIR = _resolve_runtime_resource(
+    Path("engine") / "plugins",
+    _REPO_ROOT / "engine" / "plugins",
+)
+DEFAULT_PLUGIN_SCHEMA_PATH = _resolve_runtime_resource(
+    Path("schemas") / "plugin.schema.json",
+    _REPO_ROOT / "schemas" / "plugin.schema.json",
+)
 
 
 @dataclass(frozen=True)

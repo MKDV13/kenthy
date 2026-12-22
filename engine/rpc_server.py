@@ -283,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Kenthy Python JSON-RPC 2.0 sidecar server")
     parser.add_argument("--data-dir", default=None, help="Directory for logs/engine.log")
     parser.add_argument("--plugins-dir", default=None, help="Override plugins directory")
+    parser.add_argument("--schema-path", default=None, help="Override plugin manifest schema")
     parser.add_argument(
         "--log-level",
         default="INFO",
@@ -304,7 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(data_dir=args.data_dir, level=level, stderr_stream=sys.stderr)
 
     plugins_dir = Path(args.plugins_dir) if args.plugins_dir else None
-    registry = PluginRegistry(plugins_dir=plugins_dir)
+    schema_path = Path(args.schema_path) if args.schema_path else None
+    registry = PluginRegistry(plugins_dir=plugins_dir, schema_path=schema_path)
     registry.discover()
 
     server = RpcServer(stdin=sys.stdin, stdout=rpc_stdout, registry=registry)
