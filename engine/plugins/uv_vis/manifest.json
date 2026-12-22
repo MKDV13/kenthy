@@ -5,7 +5,7 @@
   "icon": "sun",
   "order": 20,
   "description": "Importação de espectros UV-Vis, normalização de absorbância/transmitância, detecção de picos e estimativa de bandgap pelo método de Tauc direto e indireto.",
-  "extensions": [".csv", ".txt", ".dat", ".asc"],
+  "extensions": [".csv", ".txt", ".dat", ".asc", ".tsv"],
   "actions": [
     {
       "name": "parse_files",
@@ -18,6 +18,13 @@
       "name": "analyze_spectrum",
       "label": "Analisar espectro UV-Vis",
       "description": "Normaliza o sinal, detecta picos e estima bandgaps Tauc direto e indireto em eV.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "analyze_beer_lambert",
+      "label": "Análise Beer-Lambert",
+      "description": "Ajusta curva de calibração absorbância vs concentração, calcula absortividade molar, LOD/LOQ e predições.",
       "supports_progress": true,
       "supports_cancel": true
     },

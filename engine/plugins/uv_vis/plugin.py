@@ -29,6 +29,8 @@ def prepare_action(action: str) -> None:
         elif action == "analyze_spectrum":
             importlib.import_module("numpy")
             importlib.import_module("scipy.signal")
+        elif action == "analyze_beer_lambert":
+            importlib.import_module("numpy")
         elif action == "export_figure":
             from engine.plugins.uv_vis.plotting import prepare_plotting_dependencies  # noqa: PLC0415
 
@@ -73,6 +75,27 @@ def _optional_finite(raw: Any, field: str) -> float | None:
     return float(raw)
 
 
+def _optional_int(raw: Any, field: str, default: int) -> int:
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise RpcError(ErrorCode.INVALID_PARAMS, f"'{field}' deve ser um inteiro.")
+    return raw
+
+
+def _optional_bool_list(raw: Any, field: str, expected_len: int) -> list[bool] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or len(raw) != expected_len:
+        raise RpcError(
+            ErrorCode.INVALID_PARAMS,
+            f"'{field}' deve ser uma lista booleana de tamanho {expected_len}.",
+        )
+    if any(not isinstance(item, bool) for item in raw):
+        raise RpcError(ErrorCode.INVALID_PARAMS, f"'{field}' deve conter apenas valores booleanos.")
+    return list(raw)
+
+
 def _read_file(item: dict[str, Any], filename: str) -> bytes:
     if item.get("content_base64") is not None:
         return base64.b64decode(str(item["content_base64"]), validate=True)
@@ -91,7 +114,7 @@ def _handle_parse_files(
     raw_files = params.get("files")
     if not isinstance(raw_files, list) or not raw_files:
         raise RpcError(ErrorCode.INVALID_PARAMS, "'files' deve ser uma lista não vazia.")
-    from engine.plugins.uv_vis.parser import parse_spectrum_bytes  # noqa: PLC0415
+    from engine.plugins.uv_vis.parser import parse_spectra_bytes  # noqa: PLC0415
 
     datasets: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
@@ -104,7 +127,7 @@ def _handle_parse_files(
         try:
             if not isinstance(item, dict):
                 raise ValueError("Entrada de arquivo inválida.")
-            datasets.append(parse_spectrum_bytes(_read_file(item, name), name))
+            datasets.extend(parse_spectra_bytes(_read_file(item, name), name))
         except (ValueError, OSError, UnicodeError) as exc:
             logger.warning("Could not parse UV-Vis file '%s': %s", name, exc)
             errors.append({"file": name, "error": str(exc)})
@@ -126,15 +149,28 @@ def _analyze_params(params: dict[str, Any]) -> dict[str, Any]:
         if transmittance_raw is not None
         else None
     )
+    outlier_mask = _optional_bool_list(params.get("outlier_mask"), "outlier_mask", len(wavelength))
     try:
         return analyze_spectrum(
             wavelength,
             absorbance,
             transmittance,
+            outlier_mask=outlier_mask,
             thickness_cm=_optional_finite(params.get("thickness_cm"), "thickness_cm"),
             fit_min_ev=_optional_finite(params.get("fit_min_ev"), "fit_min_ev"),
             fit_max_ev=_optional_finite(params.get("fit_max_ev"), "fit_max_ev"),
             peak_prominence_au=float(params.get("peak_prominence_au", 0.01)),
+            baseline_offset=bool(params.get("baseline_offset", False)),
+            baseline_min_nm=float(params.get("baseline_min_nm", 780.0)),
+            baseline_max_nm=float(params.get("baseline_max_nm", 880.0)),
+            baseline_stat=str(params.get("baseline_stat", "mean")),
+            normalization=str(params.get("normalization", "none")),
+            saturation_threshold_au=float(params.get("saturation_threshold_au", 2.5)),
+            derivative_window=_optional_int(params.get("derivative_window"), "derivative_window", 11),
+            derivative_polyorder=_optional_int(params.get("derivative_polyorder"), "derivative_polyorder", 3),
+            makula_baseline=bool(params.get("makula_baseline", False)),
+            makula_baseline_min_ev=_optional_finite(params.get("makula_baseline_min_ev"), "makula_baseline_min_ev"),
+            makula_baseline_max_ev=_optional_finite(params.get("makula_baseline_max_ev"), "makula_baseline_max_ev"),
         )
     except (ValueError, TypeError) as exc:
         raise RpcError(ErrorCode.INVALID_PARAMS, str(exc)) from exc
@@ -152,6 +188,132 @@ def _handle_analyze_spectrum(
     if cancel_event.is_set():
         raise CancelledError("Análise UV-Vis cancelada.")
     emit_progress(100.0, "Análise UV-Vis concluída.", "done")
+    return result
+
+
+def _interpolate_absorbance(item: dict[str, Any], target_wl: float, label: str) -> float:
+    import numpy as np  # noqa: PLC0415
+
+    wl = _finite_list(item.get("wavelength_nm"), f"{label}.wavelength_nm")
+    ab = _finite_list(item.get("absorbance_au"), f"{label}.absorbance_au")
+    if len(wl) != len(ab):
+        raise RpcError(ErrorCode.INVALID_PARAMS, f"'{label}': comprimentos de onda e absorbâncias incompatíveis.")
+    wl_arr = np.asarray(wl, dtype=float)
+    ab_arr = np.asarray(ab, dtype=float)
+    order = np.argsort(wl_arr)
+    wl_arr = wl_arr[order]
+    ab_arr = ab_arr[order]
+    if target_wl < float(wl_arr[0]) or target_wl > float(wl_arr[-1]):
+        raise RpcError(
+            ErrorCode.INVALID_PARAMS,
+            f"'{label}': wavelength_nm={target_wl:g} fora da faixa espectral ({float(wl_arr[0]):g}–{float(wl_arr[-1]):g} nm).",
+        )
+    return float(np.interp(target_wl, wl_arr, ab_arr))
+
+
+def _resolve_beer_lambert_inputs(
+    params: dict[str, Any],
+) -> tuple[list[float], list[float], list[bool] | None, float | None, list[float] | None, list[str] | None]:
+    wavelength_nm = _optional_finite(params.get("wavelength_nm"), "wavelength_nm")
+    raw_standards = params.get("standards")
+    if raw_standards is not None:
+        if not isinstance(raw_standards, list) or not raw_standards:
+            raise RpcError(ErrorCode.INVALID_PARAMS, "'standards' deve ser uma lista não vazia.")
+        concentrations: list[float] = []
+        absorbances: list[float] = []
+        mask: list[bool] = []
+        for idx, item in enumerate(raw_standards):
+            if not isinstance(item, dict):
+                raise RpcError(ErrorCode.INVALID_PARAMS, f"'standards[{idx}]' deve ser um objeto.")
+            conc = _optional_finite(item.get("concentration"), f"standards[{idx}].concentration")
+            if conc is None:
+                raise RpcError(ErrorCode.INVALID_PARAMS, f"'standards[{idx}].concentration' é obrigatório.")
+            ab = _optional_finite(item.get("absorbance_au", item.get("absorbance")), f"standards[{idx}].absorbance")
+            if ab is None:
+                if wavelength_nm is None:
+                    raise RpcError(
+                        ErrorCode.INVALID_PARAMS,
+                        "'wavelength_nm' é obrigatório ao interpolar absorbância a partir de espectros.",
+                    )
+                ab = _interpolate_absorbance(item, wavelength_nm, f"standards[{idx}]")
+            concentrations.append(conc)
+            absorbances.append(ab)
+            mask.append(bool(item.get("outlier", False)))
+        explicit_mask = _optional_bool_list(params.get("outlier_mask"), "outlier_mask", len(concentrations))
+        outlier_mask: list[bool] | None = explicit_mask if explicit_mask is not None else (mask if any(mask) else None)
+    else:
+        concentrations = _finite_list(params.get("concentrations"), "concentrations")
+        absorbances = _finite_list(params.get("absorbances"), "absorbances")
+        outlier_mask = _optional_bool_list(params.get("outlier_mask"), "outlier_mask", len(concentrations))
+
+    unknown_absorbances: list[float] | None = None
+    unknown_labels: list[str] | None = None
+    raw_unknowns = params.get("unknowns")
+    if raw_unknowns is not None:
+        if not isinstance(raw_unknowns, list):
+            raise RpcError(ErrorCode.INVALID_PARAMS, "'unknowns' deve ser uma lista.")
+        unknown_absorbances = []
+        unknown_labels = []
+        for idx, item in enumerate(raw_unknowns):
+            if not isinstance(item, dict):
+                raise RpcError(ErrorCode.INVALID_PARAMS, f"'unknowns[{idx}]' deve ser um objeto.")
+            label = str(item.get("label") or item.get("name") or f"Amostra {idx + 1}")
+            ab = _optional_finite(item.get("absorbance_au", item.get("absorbance")), f"unknowns[{idx}].absorbance")
+            if ab is None:
+                if wavelength_nm is None:
+                    raise RpcError(
+                        ErrorCode.INVALID_PARAMS,
+                        "'wavelength_nm' é obrigatório ao interpolar amostras desconhecidas.",
+                    )
+                ab = _interpolate_absorbance(item, wavelength_nm, f"unknowns[{idx}]")
+            unknown_absorbances.append(ab)
+            unknown_labels.append(label)
+    elif params.get("unknown_absorbances") is not None:
+        unknown_absorbances = _finite_list(params.get("unknown_absorbances"), "unknown_absorbances")
+        raw_labels = params.get("unknown_labels")
+        if raw_labels is not None:
+            if not isinstance(raw_labels, list) or len(raw_labels) != len(unknown_absorbances):
+                raise RpcError(ErrorCode.INVALID_PARAMS, "'unknown_labels' deve ter o mesmo tamanho que 'unknown_absorbances'.")
+            unknown_labels = [str(label) for label in raw_labels]
+
+    return concentrations, absorbances, outlier_mask, wavelength_nm, unknown_absorbances, unknown_labels
+
+
+def _handle_analyze_beer_lambert(
+    params: dict[str, Any],
+    emit_progress: ProgressEmitter,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    from engine.plugins.uv_vis.analysis import analyze_beer_lambert  # noqa: PLC0415
+
+    emit_progress(10.0, "Validando padrões Beer-Lambert...", "validation")
+    if cancel_event.is_set():
+        raise CancelledError("Análise Beer-Lambert cancelada.")
+    concentrations, absorbances, outlier_mask, wavelength_nm, unknown_abs, unknown_labels = (
+        _resolve_beer_lambert_inputs(params)
+    )
+    if cancel_event.is_set():
+        raise CancelledError("Análise Beer-Lambert cancelada.")
+    emit_progress(50.0, "Ajustando reta de calibração Beer-Lambert...", "fit")
+    try:
+        result = analyze_beer_lambert(
+            concentrations,
+            absorbances,
+            path_length_cm=float(params.get("path_length_cm", 1.0)),
+            concentration_unit=str(params.get("concentration_unit", "mol/L")),
+            wavelength_nm=wavelength_nm,
+            include_intercept=bool(params.get("include_intercept", True)),
+            outlier_mask=outlier_mask,
+            unknown_absorbances=unknown_abs,
+            unknown_labels=unknown_labels,
+            blank_std_au=_optional_finite(params.get("blank_std_au"), "blank_std_au"),
+            saturation_threshold_au=float(params.get("saturation_threshold_au", 2.5)),
+        )
+    except (ValueError, TypeError) as exc:
+        raise RpcError(ErrorCode.INVALID_PARAMS, str(exc)) from exc
+    if cancel_event.is_set():
+        raise CancelledError("Análise Beer-Lambert cancelada.")
+    emit_progress(100.0, "Análise Beer-Lambert concluída.", "done")
     return result
 
 
@@ -283,6 +445,8 @@ def handle_action(
         result = _handle_parse_files(params, emit_progress, cancel_event)
     elif action == "analyze_spectrum":
         result = _handle_analyze_spectrum(params, emit_progress, cancel_event)
+    elif action == "analyze_beer_lambert":
+        result = _handle_analyze_beer_lambert(params, emit_progress, cancel_event)
     elif action == "export_figure":
         result = _handle_export_figure(params, emit_progress, cancel_event)
     elif action == "batch_process":
