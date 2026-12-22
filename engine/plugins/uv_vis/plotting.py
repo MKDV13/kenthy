@@ -115,21 +115,49 @@ def _draw_tauc(
 def render_uv_vis_figure(
     series: list[dict[str, Any]],
     *,
-    fmt: str = "PNG",
-    dpi: int = 300,
+    fmt: str | None = None,
+    dpi: int | None = None,
     plot_style: dict[str, Any] | None = None,
     output_path: str | Path | None = None,
+    return_base64: bool = False,
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Render absorbance and Tauc panels, optionally writing atomically."""
     if not series:
         raise ValueError("Nenhuma série UV-Vis foi fornecida para exportação.")
-    fmt_key = fmt.strip().upper()
-    if fmt_key not in SUPPORTED_FORMATS:
-        raise ValueError(f"Formato não suportado: {fmt}")
-    if isinstance(dpi, bool) or dpi not in SUPPORTED_EXPORT_DPI:
-        raise ValueError(f"DPI deve ser um de {SUPPORTED_EXPORT_DPI}.")
-    style = normalize_plot_style({**(plot_style or {}), "format": fmt_key, "dpi": dpi})
+    style_input: dict[str, Any] = dict(plot_style) if isinstance(plot_style, dict) else {}
+    merged_style = dict(style_input)
+    if fmt is not None:
+        fmt_key = str(fmt).strip().upper()
+        if fmt_key not in SUPPORTED_FORMATS:
+            raise ValueError(f"Formato não suportado: {fmt}")
+        merged_style["format"] = fmt_key
+    elif "format" in style_input:
+        fmt_key = str(style_input["format"]).strip().upper()
+        if fmt_key not in SUPPORTED_FORMATS:
+            raise ValueError(f"Formato não suportado: {fmt_key}")
+        merged_style["format"] = fmt_key
+    if dpi is not None:
+        if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi not in SUPPORTED_EXPORT_DPI:
+            raise ValueError(f"DPI deve ser um de {SUPPORTED_EXPORT_DPI}.")
+        merged_style["dpi"] = dpi
+    elif "dpi" in style_input:
+        style_dpi = style_input["dpi"]
+        if isinstance(style_dpi, bool) or not isinstance(style_dpi, int) or style_dpi not in SUPPORTED_EXPORT_DPI:
+            raise ValueError(f"DPI deve ser um de {SUPPORTED_EXPORT_DPI}.")
+        merged_style["dpi"] = style_dpi
+    style = normalize_plot_style(merged_style)
+    fmt_key = str(style["format"]).strip().upper()
+    dpi_val = int(style["dpi"])
+    target: Path | None = None
+    if output_path is not None:
+        if not str(output_path).strip():
+            raise ValueError("O caminho de exportação não pode estar vazio.")
+        target = Path(output_path).expanduser()
+        if not target.parent.is_dir():
+            raise ValueError(f"O diretório de destino não existe: {target.parent}")
+        if not overwrite and target.exists():
+            raise FileExistsError(f"O arquivo de destino já existe: {target}")
     prepare_plotting_dependencies()
     _, plt = _load_matplotlib()
     fig = None
@@ -138,6 +166,7 @@ def render_uv_vis_figure(
             1,
             3,
             figsize=(float(style["figure_width_in"]) * 2.1, float(style["figure_height_in"])),
+            dpi=dpi_val,
         )
         colors = get_palette_colors(style)
         _draw_spectra(axes[0], series, colors, style)
@@ -162,20 +191,26 @@ def render_uv_vis_figure(
         )
         fig.tight_layout()
         output = io.BytesIO()
-        fig.savefig(output, format=fmt_key.lower(), dpi=dpi, bbox_inches="tight", facecolor="white")
+        fig.savefig(output, format=fmt_key.lower(), dpi=dpi_val, bbox_inches="tight", facecolor="white")
         content = output.getvalue()
     finally:
         if fig is not None:
             plt.close(fig)
-    response: dict[str, Any] = {
-        "format": fmt_key,
-        "dpi": dpi,
-        "mime_type": SUPPORTED_FORMATS[fmt_key],
-        "base64": base64.b64encode(content).decode("ascii"),
-    }
-    if output_path is not None:
-        target = Path(output_path).expanduser()
+    saved_path: str | None = None
+    if target is not None:
         _atomic_write(target, content, overwrite=overwrite)
-        response["output_path"] = str(target)
-        response.pop("base64")
+        saved_path = str(target)
+    response: dict[str, Any] = {
+        "plugin_id": "uv_vis",
+        "format": fmt_key,
+        "dpi": dpi_val,
+        "mime_type": SUPPORTED_FORMATS[fmt_key],
+        "byte_size": len(content),
+        "output_path": saved_path,
+        "plot_style": style,
+    }
+    if return_base64 or saved_path is None:
+        encoded = base64.b64encode(content).decode("ascii")
+        response["image_base64"] = encoded
+        response["base64"] = encoded
     return response

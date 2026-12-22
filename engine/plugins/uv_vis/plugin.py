@@ -351,19 +351,33 @@ def _handle_export_figure(
     if len(series) != len(raw_series):
         raise RpcError(ErrorCode.INVALID_PARAMS, "Cada item de 'series' deve ser um objeto.")
     path_raw = params.get("output_path")
-    if not isinstance(path_raw, str) or not path_raw.strip():
-        raise RpcError(ErrorCode.INVALID_PARAMS, "'output_path' é obrigatório.")
+    if path_raw is not None and (not isinstance(path_raw, str) or not path_raw.strip()):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "'output_path' deve ser um caminho válido.")
+    fmt_raw = params.get("format")
+    if fmt_raw is not None and (
+        not isinstance(fmt_raw, str) or fmt_raw.strip().upper() not in {"PNG", "SVG", "PDF"}
+    ):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "Formato deve ser PNG, SVG ou PDF.")
+    dpi_raw = params.get("dpi")
+    if dpi_raw is not None and (
+        isinstance(dpi_raw, bool) or not isinstance(dpi_raw, int) or dpi_raw not in {150, 300, 600}
+    ):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "DPI deve ser 150, 300 ou 600.")
+    overwrite_raw = params.get("overwrite", True)
+    if not isinstance(overwrite_raw, bool):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "Campo 'overwrite' deve ser booleano.")
     emit_progress(10.0, "Renderizando espectros e gráficos Tauc...", "render")
     if cancel_event.is_set():
         raise CancelledError("Exportação UV-Vis cancelada.")
     try:
         result = render_uv_vis_figure(
             series,
-            fmt=str(params.get("format", "PNG")),
-            dpi=int(params.get("dpi", 300)),
+            fmt=fmt_raw,
+            dpi=dpi_raw,
             plot_style=params.get("plot_style") if isinstance(params.get("plot_style"), dict) else None,
             output_path=path_raw,
-            overwrite=bool(params.get("overwrite", True)),
+            return_base64=bool(params.get("return_base64", False)),
+            overwrite=overwrite_raw,
         )
     except (ValueError, OSError) as exc:
         raise RpcError(ErrorCode.INVALID_PARAMS, str(exc)) from exc

@@ -49,6 +49,7 @@ def test_build_arguments_include_runtime_imports_and_plugin_catalog() -> None:
         for module in (
             "engine.core",
             "engine.core.batch",
+            "engine.core.export_bundle",
             "engine.core.style",
             "engine.core.tabular",
             "scipy.optimize",

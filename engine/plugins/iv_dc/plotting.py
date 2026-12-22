@@ -473,7 +473,11 @@ def render_iv_figure(
     palette = get_palette_colors(style)
     fig_w = float(style["figure_width_in"])
     fig_h = float(style["figure_height_in"])
-    legend_loc = str(opts.get("legend_loc", "best"))
+    legend_loc = (
+        str(opts["legend_loc"])
+        if opts.get("legend_loc") is not None
+        else str(style.get("legend_loc", "best"))
+    )
     title = str(opts["title"]) if opts.get("title") else None
 
     plt, rectangle_cls = _load_matplotlib()
@@ -547,6 +551,7 @@ def render_iv_figure(
         saved_path = str(target)
 
     payload: dict[str, Any] = {
+        "plugin_id": "iv_dc",
         "mode": mode_norm,
         "format": fmt_upper,
         "mime_type": SUPPORTED_FORMATS[fmt_upper],
@@ -556,5 +561,7 @@ def render_iv_figure(
         "plot_style": style,
     }
     if return_base64 or saved_path is None:
-        payload["image_base64"] = base64.b64encode(raw_bytes).decode("ascii")
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        payload["image_base64"] = encoded
+        payload["base64"] = encoded
     return payload

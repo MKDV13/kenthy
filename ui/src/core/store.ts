@@ -11,6 +11,7 @@ import type {
   GlobalPlotStyle,
   KthProject,
   PlotExportFormat,
+  PlotLegendLoc,
   PlotPaletteId,
   PlotPresetId,
   PluginErrorRecord,
@@ -24,10 +25,24 @@ import type {
 const MAX_HISTORY_ENTRIES = 50;
 const APP_VERSION = "0.1.0";
 
+export const SUPPORTED_LEGEND_LOCS: readonly PlotLegendLoc[] = [
+  "best",
+  "upper left",
+  "upper right",
+  "lower left",
+  "lower right",
+  "outside_right",
+  "outside_top",
+  "outside_bottom",
+  "hidden",
+  "none",
+];
+
 export const PLOT_PALETTES: Record<PlotPaletteId, readonly string[]> = {
   okabe_ito: ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#333333"],
   paul_tol: ["#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3377", "#BBBBBB"],
   classic_lab: ["#1F1F1F", "#D62728", "#1F77B4", "#2CA02C", "#9467BD", "#FF7F0E", "#8C564B"],
+  grayscale_pub: ["#111111", "#444444", "#737373", "#969696", "#2B2B2B", "#5E5E5E", "#BDBDBD"],
 };
 
 export const PLOT_STYLE_PRESETS: Record<PlotPresetId, GlobalPlotStyle> = {
@@ -40,6 +55,8 @@ export const PLOT_STYLE_PRESETS: Record<PlotPresetId, GlobalPlotStyle> = {
     ticks_in: true,
     minor_ticks: true,
     box_frame: true,
+    decimal_comma: false,
+    legend_loc: "best",
     font_family: "sans-serif",
     font_size: 11,
     line_width: 1.5,
@@ -57,6 +74,8 @@ export const PLOT_STYLE_PRESETS: Record<PlotPresetId, GlobalPlotStyle> = {
     ticks_in: true,
     minor_ticks: false,
     box_frame: true,
+    decimal_comma: false,
+    legend_loc: "best",
     font_family: "sans-serif",
     font_size: 13.5,
     line_width: 2.2,
@@ -74,6 +93,8 @@ export const PLOT_STYLE_PRESETS: Record<PlotPresetId, GlobalPlotStyle> = {
     ticks_in: true,
     minor_ticks: true,
     box_frame: true,
+    decimal_comma: false,
+    legend_loc: "best",
     font_family: "sans-serif",
     font_size: 9,
     line_width: 1.2,
@@ -81,6 +102,82 @@ export const PLOT_STYLE_PRESETS: Record<PlotPresetId, GlobalPlotStyle> = {
     spine_width: 0.95,
     figure_width_in: 3.5,
     figure_height_in: 2.7,
+  },
+  acs_single: {
+    preset: "acs_single",
+    palette: "okabe_ito",
+    dpi: 600,
+    format: "SVG",
+    grid: false,
+    ticks_in: true,
+    minor_ticks: true,
+    box_frame: true,
+    decimal_comma: false,
+    legend_loc: "best",
+    font_family: "sans-serif",
+    font_size: 8.5,
+    line_width: 1.1,
+    marker_size: 2.8,
+    spine_width: 0.85,
+    figure_width_in: 3.33,
+    figure_height_in: 2.5,
+  },
+  acs_double: {
+    preset: "acs_double",
+    palette: "okabe_ito",
+    dpi: 600,
+    format: "SVG",
+    grid: false,
+    ticks_in: true,
+    minor_ticks: true,
+    box_frame: true,
+    decimal_comma: false,
+    legend_loc: "best",
+    font_family: "sans-serif",
+    font_size: 10.0,
+    line_width: 1.35,
+    marker_size: 3.4,
+    spine_width: 1.0,
+    figure_width_in: 7.0,
+    figure_height_in: 4.4,
+  },
+  nature_single: {
+    preset: "nature_single",
+    palette: "paul_tol",
+    dpi: 600,
+    format: "PDF",
+    grid: false,
+    ticks_in: true,
+    minor_ticks: true,
+    box_frame: true,
+    decimal_comma: false,
+    legend_loc: "best",
+    font_family: "sans-serif",
+    font_size: 8.0,
+    line_width: 1.0,
+    marker_size: 2.6,
+    spine_width: 0.8,
+    figure_width_in: 3.5,
+    figure_height_in: 2.6,
+  },
+  abnt_thesis: {
+    preset: "abnt_thesis",
+    palette: "classic_lab",
+    dpi: 300,
+    format: "PNG",
+    grid: false,
+    ticks_in: true,
+    minor_ticks: true,
+    box_frame: true,
+    decimal_comma: true,
+    legend_loc: "outside_top",
+    font_family: "serif",
+    font_size: 11.0,
+    line_width: 1.5,
+    marker_size: 3.8,
+    spine_width: 1.0,
+    figure_width_in: 6.3,
+    figure_height_in: 4.2,
   },
 };
 
@@ -109,6 +206,11 @@ export function normalizePlotStyle(raw?: Partial<GlobalPlotStyle> | null): Globa
   const dpi = input.dpi === 150 || input.dpi === 300 || input.dpi === 600
     ? input.dpi
     : base.dpi;
+  const legendLoc: PlotLegendLoc =
+    typeof input.legend_loc === "string" &&
+    SUPPORTED_LEGEND_LOCS.includes(input.legend_loc as PlotLegendLoc)
+      ? (input.legend_loc as PlotLegendLoc)
+      : base.legend_loc;
   return {
     preset: presetId,
     palette,
@@ -118,6 +220,9 @@ export function normalizePlotStyle(raw?: Partial<GlobalPlotStyle> | null): Globa
     ticks_in: typeof input.ticks_in === "boolean" ? input.ticks_in : base.ticks_in,
     minor_ticks: typeof input.minor_ticks === "boolean" ? input.minor_ticks : base.minor_ticks,
     box_frame: typeof input.box_frame === "boolean" ? input.box_frame : base.box_frame,
+    decimal_comma:
+      typeof input.decimal_comma === "boolean" ? input.decimal_comma : base.decimal_comma,
+    legend_loc: legendLoc,
     font_family:
       typeof input.font_family === "string" && input.font_family.trim().length > 0
         ? input.font_family.trim()

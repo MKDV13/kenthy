@@ -508,10 +508,16 @@ def test_export_figures_valid_magic_bytes_and_no_figure_leak(tmp_path: Path) -> 
     png_path = tmp_path / "iv_linear.png"
     res_png = render_iv_figure(series, mode="linear", fmt="PNG", dpi=300, output_path=png_path)
     assert png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert res_png["plugin_id"] == "iv_dc"
+    assert res_png["byte_size"] == png_path.stat().st_size
     assert res_png["dpi"] == 300
 
-    # SVG returned as base64
+    # SVG returned as base64 (canonical + legacy keys)
     res_svg = render_iv_figure(series, mode="opv_combined", fmt="SVG", dpi=300, options={"area_cm2": 0.1})
+    assert res_svg["plugin_id"] == "iv_dc"
+    assert res_svg["output_path"] is None
+    assert res_svg["byte_size"] > 0
+    assert res_svg["image_base64"] == res_svg["base64"]
     svg_bytes = base64.b64decode(res_svg["image_base64"])
     assert b"<svg" in svg_bytes
 

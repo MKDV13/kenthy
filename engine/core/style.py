@@ -13,8 +13,21 @@ from typing import Any
 
 DEFAULT_PRESET = "origin_publication"
 DEFAULT_PALETTE = "okabe_ito"
+DEFAULT_LEGEND_LOC = "best"
 SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("PNG", "SVG", "PDF")
 SUPPORTED_EXPORT_DPI: tuple[int, ...] = (150, 300, 600)
+SUPPORTED_LEGEND_LOCS: tuple[str, ...] = (
+    "best",
+    "upper left",
+    "upper right",
+    "lower left",
+    "lower right",
+    "outside_right",
+    "outside_top",
+    "outside_bottom",
+    "hidden",
+    "none",
+)
 
 PLOT_PALETTES: dict[str, tuple[str, ...]] = {
     "okabe_ito": (
@@ -44,6 +57,15 @@ PLOT_PALETTES: dict[str, tuple[str, ...]] = {
         "#FF7F0E",
         "#8C564B",
     ),
+    "grayscale_pub": (
+        "#111111",
+        "#444444",
+        "#737373",
+        "#969696",
+        "#2B2B2B",
+        "#5E5E5E",
+        "#BDBDBD",
+    ),
 }
 
 PLOT_PRESETS: dict[str, dict[str, Any]] = {
@@ -56,6 +78,8 @@ PLOT_PRESETS: dict[str, dict[str, Any]] = {
         "ticks_in": True,
         "minor_ticks": True,
         "box_frame": True,
+        "decimal_comma": False,
+        "legend_loc": "best",
         "font_family": "sans-serif",
         "font_size": 11.0,
         "line_width": 1.5,
@@ -73,6 +97,8 @@ PLOT_PRESETS: dict[str, dict[str, Any]] = {
         "ticks_in": True,
         "minor_ticks": False,
         "box_frame": True,
+        "decimal_comma": False,
+        "legend_loc": "best",
         "font_family": "sans-serif",
         "font_size": 13.5,
         "line_width": 2.2,
@@ -90,6 +116,8 @@ PLOT_PRESETS: dict[str, dict[str, Any]] = {
         "ticks_in": True,
         "minor_ticks": True,
         "box_frame": True,
+        "decimal_comma": False,
+        "legend_loc": "best",
         "font_family": "sans-serif",
         "font_size": 9.0,
         "line_width": 1.2,
@@ -97,6 +125,82 @@ PLOT_PRESETS: dict[str, dict[str, Any]] = {
         "spine_width": 0.95,
         "figure_width_in": 3.5,
         "figure_height_in": 2.7,
+    },
+    "acs_single": {
+        "preset": "acs_single",
+        "palette": "okabe_ito",
+        "dpi": 600,
+        "format": "SVG",
+        "grid": False,
+        "ticks_in": True,
+        "minor_ticks": True,
+        "box_frame": True,
+        "decimal_comma": False,
+        "legend_loc": "best",
+        "font_family": "sans-serif",
+        "font_size": 8.5,
+        "line_width": 1.1,
+        "marker_size": 2.8,
+        "spine_width": 0.85,
+        "figure_width_in": 3.33,
+        "figure_height_in": 2.5,
+    },
+    "acs_double": {
+        "preset": "acs_double",
+        "palette": "okabe_ito",
+        "dpi": 600,
+        "format": "SVG",
+        "grid": False,
+        "ticks_in": True,
+        "minor_ticks": True,
+        "box_frame": True,
+        "decimal_comma": False,
+        "legend_loc": "best",
+        "font_family": "sans-serif",
+        "font_size": 10.0,
+        "line_width": 1.35,
+        "marker_size": 3.4,
+        "spine_width": 1.0,
+        "figure_width_in": 7.0,
+        "figure_height_in": 4.4,
+    },
+    "nature_single": {
+        "preset": "nature_single",
+        "palette": "paul_tol",
+        "dpi": 600,
+        "format": "PDF",
+        "grid": False,
+        "ticks_in": True,
+        "minor_ticks": True,
+        "box_frame": True,
+        "decimal_comma": False,
+        "legend_loc": "best",
+        "font_family": "sans-serif",
+        "font_size": 8.0,
+        "line_width": 1.0,
+        "marker_size": 2.6,
+        "spine_width": 0.8,
+        "figure_width_in": 3.5,
+        "figure_height_in": 2.6,
+    },
+    "abnt_thesis": {
+        "preset": "abnt_thesis",
+        "palette": "classic_lab",
+        "dpi": 300,
+        "format": "PNG",
+        "grid": False,
+        "ticks_in": True,
+        "minor_ticks": True,
+        "box_frame": True,
+        "decimal_comma": True,
+        "legend_loc": "outside_top",
+        "font_family": "serif",
+        "font_size": 11.0,
+        "line_width": 1.5,
+        "marker_size": 3.8,
+        "spine_width": 1.0,
+        "figure_width_in": 6.3,
+        "figure_height_in": 4.2,
     },
 }
 
@@ -109,7 +213,7 @@ _FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
     "figure_height_in": (2.0, 24.0),
 }
 
-_BOOL_FIELDS: tuple[str, ...] = ("grid", "ticks_in", "minor_ticks", "box_frame")
+_BOOL_FIELDS: tuple[str, ...] = ("grid", "ticks_in", "minor_ticks", "box_frame", "decimal_comma")
 
 
 def _coerce_finite_float(raw: Any, default: float, min_val: float, max_val: float) -> float:
@@ -170,6 +274,10 @@ def normalize_plot_style(raw: Mapping[str, Any] | None = None) -> dict[str, Any]
         if field in data and isinstance(data[field], bool):
             base[field] = data[field]
 
+    legend_raw = str(data.get("legend_loc", "")).strip().lower()
+    if legend_raw in SUPPORTED_LEGEND_LOCS:
+        base["legend_loc"] = legend_raw
+
     font_family_raw = data.get("font_family")
     if isinstance(font_family_raw, str) and font_family_raw.strip():
         base["font_family"] = font_family_raw.strip()
@@ -192,6 +300,110 @@ def get_palette_colors(palette_or_style: str | Mapping[str, Any] | None = None) 
     return list(PLOT_PALETTES.get(key, PLOT_PALETTES[DEFAULT_PALETTE]))
 
 
+def format_linear_tick(
+    value: float,
+    _pos: int | None = None,
+    *,
+    decimal_comma: bool = False,
+    zero_tol: float = 1e-12,
+) -> str:
+    """Format a linear axis tick without ``-0`` artifacts or floating-point noise."""
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(fval):
+        return ""
+    if abs(fval) < zero_tol:
+        fval = 0.0
+    text = f"{fval:.6g}"
+    if text == "-0" or text.startswith("-0e") or (
+        text.startswith("-0.") and set(text[3:]) <= {"0"}
+    ):
+        text = "0"
+    if decimal_comma:
+        text = text.replace(".", ",")
+    return text
+
+
+def make_linear_tick_formatter(*, decimal_comma: bool = False, zero_tol: float = 1e-12) -> Any:
+    """Return a lazy Matplotlib ``FuncFormatter`` using ``format_linear_tick``."""
+    import matplotlib.ticker as ticker  # noqa: PLC0415
+
+    return ticker.FuncFormatter(
+        lambda val, pos: format_linear_tick(
+            val,
+            pos,
+            decimal_comma=decimal_comma,
+            zero_tol=zero_tol,
+        )
+    )
+
+
+def format_bode_freq_tick(
+    value: float,
+    _pos: int | None = None,
+    *,
+    decimal_comma: bool = False,
+) -> str:
+    """Format a Bode logarithmic frequency tick in Hz using compact SI prefixes."""
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(fval) or fval <= 0.0:
+        return ""
+    if fval >= 1e9:
+        return f"{format_linear_tick(fval / 1e9, decimal_comma=decimal_comma)}G"
+    if fval >= 1e6:
+        return f"{format_linear_tick(fval / 1e6, decimal_comma=decimal_comma)}M"
+    if fval >= 1e3:
+        return f"{format_linear_tick(fval / 1e3, decimal_comma=decimal_comma)}k"
+    if fval >= 1e-2:
+        return format_linear_tick(fval, decimal_comma=decimal_comma)
+    exp = math.log10(fval)
+    if abs(exp - round(exp)) < 1e-9:
+        return rf"$10^{{{round(exp)}}}$"
+    return format_linear_tick(fval, decimal_comma=decimal_comma)
+
+
+def format_bode_freq_axis(
+    ax: Any,
+    *,
+    decimal_comma: bool = False,
+    axis: str = "x",
+    minor_ticks: bool = True,
+) -> Any:
+    """Configure logarithmic Bode frequency ticks and SI-prefix formatter lazily."""
+    if axis not in {"x", "y"}:
+        raise ValueError(f"Eixo inválido para format_bode_freq_axis: '{axis}'. Use 'x' ou 'y'.")
+    import matplotlib.ticker as ticker  # noqa: PLC0415
+
+    if axis == "x":
+        if ax.get_xscale() != "log":
+            ax.set_xscale("log")
+        target_axis = ax.xaxis
+    else:
+        if ax.get_yscale() != "log":
+            ax.set_yscale("log")
+        target_axis = ax.yaxis
+
+    target_axis.set_major_locator(ticker.LogLocator(base=10.0, numticks=12))
+    target_axis.set_major_formatter(
+        ticker.FuncFormatter(
+            lambda val, pos: format_bode_freq_tick(val, pos, decimal_comma=decimal_comma)
+        )
+    )
+    if minor_ticks:
+        target_axis.set_minor_locator(
+            ticker.LogLocator(base=10.0, subs=tuple(range(2, 10)), numticks=12)
+        )
+        target_axis.set_minor_formatter(ticker.NullFormatter())
+    else:
+        target_axis.set_minor_locator(ticker.NullLocator())
+    return ax
+
+
 def apply_origin_style(
     fig: Any,
     ax: Any,
@@ -201,7 +413,7 @@ def apply_origin_style(
     ylabel: str = "",
     title: str | None = None,
     log_y: bool = False,
-    legend_loc: str = "best",
+    legend_loc: str | None = None,
 ) -> dict[str, Any]:
     """Apply OriginPro publication styling to a Matplotlib ``(fig, ax)`` pair lazily."""
     import matplotlib.pyplot as plt  # noqa: PLC0415
@@ -214,7 +426,14 @@ def apply_origin_style(
     minor_ticks = bool(cfg["minor_ticks"])
     box_frame = bool(cfg["box_frame"])
     show_grid = bool(cfg["grid"])
+    decimal_comma = bool(cfg["decimal_comma"])
     tick_direction = "in" if ticks_in else "out"
+
+    if legend_loc is not None:
+        raw_loc = str(legend_loc).strip().lower()
+    else:
+        raw_loc = str(cfg.get("legend_loc", DEFAULT_LEGEND_LOC)).strip().lower()
+    resolved_legend_loc = raw_loc if raw_loc in SUPPORTED_LEGEND_LOCS else DEFAULT_LEGEND_LOC
 
     plt.rcParams["font.family"] = str(cfg["font_family"])
     plt.rcParams["mathtext.fontset"] = "dejavusans"
@@ -249,6 +468,11 @@ def apply_origin_style(
         if not log_y:
             ax.yaxis.set_minor_locator(ticker.NullLocator())
 
+    if ax.get_xscale() == "linear":
+        ax.xaxis.set_major_formatter(make_linear_tick_formatter(decimal_comma=decimal_comma))
+    if not log_y and ax.get_yscale() == "linear":
+        ax.yaxis.set_major_formatter(make_linear_tick_formatter(decimal_comma=decimal_comma))
+
     if show_grid:
         ax.grid(True, which="major", linestyle="--", linewidth=0.55, alpha=0.4, color="#888888")
     else:
@@ -257,12 +481,17 @@ def apply_origin_style(
     ax.set_xlabel(xlabel, fontsize=font_size, labelpad=6, color="#111111")
     ax.set_ylabel(ylabel, fontsize=font_size, labelpad=6, color="#111111")
     if title:
-        ax.set_title(title, fontsize=font_size + 1.0, pad=8, color="#111111")
+        title_pad = max(22, int(font_size * 2.2)) if resolved_legend_loc == "outside_top" else 8
+        ax.set_title(title, fontsize=font_size + 1.0, pad=title_pad, color="#111111")
 
     handles, labels = ax.get_legend_handles_labels()
-    if handles and legend_loc != "none":
+    if resolved_legend_loc in {"none", "hidden"}:
+        existing_leg = ax.get_legend()
+        if existing_leg is not None:
+            existing_leg.remove()
+    elif handles:
         leg_font = max(7.0, font_size - 1.0)
-        if legend_loc == "outside_right":
+        if resolved_legend_loc == "outside_right":
             ax.legend(
                 handles,
                 labels,
@@ -273,11 +502,31 @@ def apply_origin_style(
                 edgecolor="#111111",
                 fontsize=leg_font,
             )
+        elif resolved_legend_loc == "outside_top":
+            ax.legend(
+                handles,
+                labels,
+                ncol=min(len(handles), 4),
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.02),
+                frameon=False,
+                fontsize=leg_font,
+            )
+        elif resolved_legend_loc == "outside_bottom":
+            ax.legend(
+                handles,
+                labels,
+                ncol=min(len(handles), 4),
+                loc="upper center",
+                bbox_to_anchor=(0.5, -0.18),
+                frameon=False,
+                fontsize=leg_font,
+            )
         else:
             ax.legend(
                 handles,
                 labels,
-                loc=legend_loc,
+                loc=resolved_legend_loc,
                 frameon=True,
                 fancybox=False,
                 edgecolor="#cccccc",

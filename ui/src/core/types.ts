@@ -70,10 +70,28 @@ export interface ScientificDataset {
   created_at: string;
 }
 
-export type PlotPresetId = "origin_publication" | "presentation" | "compact_paper";
-export type PlotPaletteId = "okabe_ito" | "paul_tol" | "classic_lab";
+export type PlotPresetId =
+  | "origin_publication"
+  | "presentation"
+  | "compact_paper"
+  | "acs_single"
+  | "acs_double"
+  | "nature_single"
+  | "abnt_thesis";
+export type PlotPaletteId = "okabe_ito" | "paul_tol" | "classic_lab" | "grayscale_pub";
 export type PlotExportFormat = "PNG" | "SVG" | "PDF";
 export type PlotExportDpi = 150 | 300 | 600;
+export type PlotLegendLoc =
+  | "best"
+  | "upper left"
+  | "upper right"
+  | "lower left"
+  | "lower right"
+  | "outside_right"
+  | "outside_top"
+  | "outside_bottom"
+  | "hidden"
+  | "none";
 
 export interface GlobalPlotStyle {
   preset: PlotPresetId;
@@ -84,6 +102,8 @@ export interface GlobalPlotStyle {
   ticks_in: boolean;
   minor_ticks: boolean;
   box_frame: boolean;
+  decimal_comma: boolean;
+  legend_loc: PlotLegendLoc;
   font_family: string;
   font_size: number;
   line_width: number;

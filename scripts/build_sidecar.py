@@ -14,6 +14,7 @@ OUTPUT_DIR = ROOT / "src-tauri" / "binaries"
 HIDDEN_IMPORTS = (
     "engine.core",
     "engine.core.batch",
+    "engine.core.export_bundle",
     "engine.core.style",
     "engine.core.tabular",
     "scipy.optimize",

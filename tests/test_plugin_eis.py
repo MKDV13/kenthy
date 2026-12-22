@@ -97,9 +97,37 @@ def test_file_import_and_atomic_plot_export_are_isolated_to_tmp_path(tmp_path: P
         _emit,
         threading.Event(),
     )
+    assert result["plugin_id"] == "eis"
+    assert result["format"] == "PNG"
+    assert result["dpi"] == 300
+    assert result["mime_type"] == "image/png"
+    assert result["byte_size"] == output.stat().st_size
     assert result["output_path"] == str(output)
+    assert isinstance(result["plot_style"], dict)
+    assert "image_base64" not in result
+    assert "base64" not in result
     assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert set(tmp_path.iterdir()) == {source, output}
+
+    mem_res = handle_action(
+        "export_figure",
+        {
+            "series": [_spectrum()],
+            "plot_style": {
+                "preset": "abnt_thesis",
+                "palette": "grayscale_pub",
+                "legend_loc": "outside_bottom",
+                "decimal_comma": True,
+            },
+        },
+        _emit,
+        threading.Event(),
+    )
+    assert mem_res["plugin_id"] == "eis"
+    assert mem_res["output_path"] is None
+    assert mem_res["image_base64"] == mem_res["base64"]
+    assert mem_res["byte_size"] > 0
+    assert mem_res["plot_style"]["decimal_comma"] is True
 
 
 def test_batch_cancel_uses_json_rpc_code_minus_32001() -> None:

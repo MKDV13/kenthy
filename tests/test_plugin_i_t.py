@@ -444,7 +444,31 @@ def test_unit_export_overwrites_atomically_and_cleans_temporary_file(tmp_path: P
         _emit,
         threading.Event(),
     )
+    assert result["plugin_id"] == "i_t"
+    assert result["format"] == "PNG"
+    assert result["dpi"] == 300
+    assert result["mime_type"] == "image/png"
+    assert result["byte_size"] == target.stat().st_size
     assert result["output_path"] == str(target)
+    assert isinstance(result["plot_style"], dict)
+    assert "image_base64" not in result
+    assert "base64" not in result
     assert target.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert not list(tmp_path.glob("*.tmp"))
     assert not list(tmp_path.glob(".*.tmp"))
+
+    mem_res = handle_action(
+        "export_figure",
+        {
+            "series": [{"label": "sample", "time_s": time_s, "current_a": current_a}],
+            "plot_style": {"preset": "acs_single", "palette": "grayscale_pub", "legend_loc": "hidden"},
+        },
+        _emit,
+        threading.Event(),
+    )
+    assert mem_res["plugin_id"] == "i_t"
+    assert mem_res["output_path"] is None
+    assert mem_res["format"] == "SVG"
+    assert mem_res["dpi"] == 600
+    assert mem_res["image_base64"] == mem_res["base64"]
+    assert mem_res["byte_size"] > 0

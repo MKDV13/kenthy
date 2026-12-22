@@ -360,6 +360,27 @@ describe("useWorkbenchStore", () => {
 
     await useWorkbenchStore.getState().openProject();
     expect(useWorkbenchStore.getState().project.plot_style?.preset).toBe("origin_publication");
+    expect(useWorkbenchStore.getState().project.plot_style?.decimal_comma).toBe(false);
+    expect(useWorkbenchStore.getState().project.plot_style?.legend_loc).toBe("best");
+
+    useWorkbenchStore.getState().applyPlotPreset("abnt_thesis");
+    expect(useWorkbenchStore.getState().project.plot_style?.preset).toBe("abnt_thesis");
+    expect(useWorkbenchStore.getState().project.plot_style?.decimal_comma).toBe(true);
+    expect(useWorkbenchStore.getState().project.plot_style?.legend_loc).toBe("outside_top");
+
+    useWorkbenchStore.getState().applyPlotPreset("acs_single");
+    expect(useWorkbenchStore.getState().project.plot_style?.figure_width_in).toBe(3.33);
+    expect(useWorkbenchStore.getState().project.plot_style?.dpi).toBe(600);
+
+    useWorkbenchStore.getState().updatePlotStyle({
+      palette: "grayscale_pub",
+      legend_loc: "outside_bottom",
+    });
+    expect(useWorkbenchStore.getState().project.plot_style?.palette).toBe("grayscale_pub");
+    expect(useWorkbenchStore.getState().project.plot_style?.legend_loc).toBe("outside_bottom");
+
+    useWorkbenchStore.getState().updatePlotStyle({ legend_loc: "hidden" });
+    expect(useWorkbenchStore.getState().project.plot_style?.legend_loc).toBe("hidden");
 
     await useWorkbenchStore.getState().saveProject(true);
     expect(savedPayloads).toHaveLength(1);

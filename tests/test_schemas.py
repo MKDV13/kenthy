@@ -146,5 +146,23 @@ def test_dataset_and_kth_project_schema() -> None:
     bad_style_project = dict(project, plot_style={"preset": "unknown_preset", "dpi": 50})
     assert not validator.is_valid(bad_style_project)
 
+    # New Lote 6 plot_style options remain backwards-compatible with schema_version 1.0.0.
+    for preset_id in ("acs_single", "acs_double", "nature_single", "abnt_thesis"):
+        for legend_loc in ("outside_top", "outside_bottom", "hidden"):
+            extended_style_project = dict(
+                project,
+                plot_style={
+                    "preset": preset_id,
+                    "palette": "grayscale_pub",
+                    "decimal_comma": True,
+                    "legend_loc": legend_loc,
+                },
+            )
+            validator.validate(extended_style_project)
+
+    assert not validator.is_valid(dict(project, plot_style={"palette": "neon_rainbow"}))
+    assert not validator.is_valid(dict(project, plot_style={"legend_loc": "diagonal_corner"}))
+    assert not validator.is_valid(dict(project, plot_style={"decimal_comma": "sim"}))
+
     bad_project = dict(project, schema_version="2.0.0")
     assert not validator.is_valid(bad_project)

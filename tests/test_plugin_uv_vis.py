@@ -543,6 +543,24 @@ def test_export_writes_atomically_and_overwrites_existing_file(tmp_path: Path) -
         output_path=target,
         overwrite=True,
     )
+    assert result["plugin_id"] == "uv_vis"
+    assert result["format"] == "PNG"
+    assert result["dpi"] == 300
+    assert result["mime_type"] == "image/png"
+    assert result["byte_size"] == target.stat().st_size
     assert result["output_path"] == str(target)
+    assert isinstance(result["plot_style"], dict)
+    assert "image_base64" not in result
+    assert "base64" not in result
     assert target.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert not list(tmp_path.glob("*.tmp"))
+
+    mem_res = render_uv_vis_figure(
+        [{"label": "sample", "wavelength_nm": wavelength, "absorbance_au": absorbance}],
+        plot_style={"preset": "abnt_thesis", "palette": "grayscale_pub", "legend_loc": "outside_top"},
+    )
+    assert mem_res["plugin_id"] == "uv_vis"
+    assert mem_res["output_path"] is None
+    assert mem_res["image_base64"] == mem_res["base64"]
+    assert mem_res["byte_size"] > 0
+    assert mem_res["plot_style"]["decimal_comma"] is True

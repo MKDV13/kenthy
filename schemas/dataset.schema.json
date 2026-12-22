@@ -73,11 +73,19 @@
       "properties": {
         "preset": {
           "type": "string",
-          "enum": ["origin_publication", "presentation", "compact_paper"]
+          "enum": [
+            "origin_publication",
+            "presentation",
+            "compact_paper",
+            "acs_single",
+            "acs_double",
+            "nature_single",
+            "abnt_thesis"
+          ]
         },
         "palette": {
           "type": "string",
-          "enum": ["okabe_ito", "paul_tol", "classic_lab"]
+          "enum": ["okabe_ito", "paul_tol", "classic_lab", "grayscale_pub"]
         },
         "dpi": {
           "type": "integer",
@@ -91,6 +99,22 @@
         "ticks_in": { "type": "boolean" },
         "minor_ticks": { "type": "boolean" },
         "box_frame": { "type": "boolean" },
+        "decimal_comma": { "type": "boolean" },
+        "legend_loc": {
+          "type": "string",
+          "enum": [
+            "best",
+            "upper left",
+            "upper right",
+            "lower left",
+            "lower right",
+            "outside_right",
+            "outside_top",
+            "outside_bottom",
+            "hidden",
+            "none"
+          ]
+        },
         "font_family": { "type": "string", "minLength": 1 },
         "font_size": { "type": "number", "minimum": 6, "maximum": 36 },
         "line_width": { "type": "number", "minimum": 0.4, "maximum": 6.0 },
