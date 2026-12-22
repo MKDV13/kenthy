@@ -15,12 +15,74 @@ use uuid::Uuid;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(windows)]
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+    JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const SHUTDOWN_GRACE_MS: u64 = 1_500;
 const DEFAULT_CALL_TIMEOUT_MS: u64 = 15_000;
+const SIDECAR_BOOT_TIMEOUT_MS: u64 = 120_000;
+
+#[cfg(windows)]
+struct WindowsJob(HANDLE);
+
+#[cfg(windows)]
+// The job handle is exclusively owned by the sidecar manager's state mutex.
+unsafe impl Send for WindowsJob {}
+
+#[cfg(windows)]
+impl WindowsJob {
+    fn assign(child: &Child) -> std::io::Result<Self> {
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION =
+            unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let configured = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &mut limits as *mut _ as *mut std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if configured == 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe { CloseHandle(handle) };
+            return Err(error);
+        }
+
+        let assigned = unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE) };
+        if assigned == 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe { CloseHandle(handle) };
+            return Err(error);
+        }
+
+        Ok(Self(handle))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJob {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum SidecarError {
@@ -254,6 +316,8 @@ type ProgressSink = Arc<dyn Fn(RpcProgressEvent) + Send + Sync>;
 struct RunningSidecar {
     child: Child,
     pid: u32,
+    #[cfg(windows)]
+    _job: WindowsJob,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     stdout_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<()>>,
@@ -335,6 +399,16 @@ impl SidecarManager {
             source,
         })?;
         let pid = child.id();
+
+        #[cfg(windows)]
+        let job = match WindowsJob::assign(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(SidecarError::Io(error));
+            }
+        };
 
         let stdin = child
             .stdin
@@ -438,12 +512,18 @@ impl SidecarManager {
         *self.state.lock().unwrap_or_else(|p| p.into_inner()) = Some(RunningSidecar {
             child,
             pid,
+            #[cfg(windows)]
+            _job: job,
             stdin: Arc::new(Mutex::new(Some(stdin))),
             stdout_thread: Some(stdout_thread),
             stderr_thread: Some(stderr_thread),
         });
 
         Ok(pid)
+    }
+
+    pub fn boot_timeout_ms(&self) -> u64 {
+        SIDECAR_BOOT_TIMEOUT_MS
     }
 
     pub fn call(
@@ -610,6 +690,10 @@ impl SidecarManager {
             let _ = running.child.kill();
             let _ = running.child.wait();
         }
+
+        #[cfg(windows)]
+        // Kill descendants before joining readers that may still have inherited pipe handles.
+        drop(running._job);
 
         if let Some(handle) = running.stdout_thread.take() {
             let _ = handle.join();

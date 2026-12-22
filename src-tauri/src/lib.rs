@@ -79,7 +79,7 @@ async fn engine_health(state: State<'_, AppState>) -> Result<HealthResponse, Str
     tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
         let health = sidecar
-            .call("system.health", json!({}), 10_000)
+            .call("system.health", json!({}), sidecar.boot_timeout_ms())
             .map_err(|e| e.to_string())?;
         let latency_ms = start.elapsed().as_millis() as u64;
         logging::log_info("rpc", &format!("system.health ok ({latency_ms} ms)"));
@@ -99,7 +99,7 @@ async fn engine_restart(state: State<'_, AppState>) -> Result<HealthResponse, St
         sidecar.restart().map_err(|e| e.to_string())?;
         let start = Instant::now();
         let health = sidecar
-            .call("system.health", json!({}), 10_000)
+            .call("system.health", json!({}), sidecar.boot_timeout_ms())
             .map_err(|e| e.to_string())?;
         let latency_ms = start.elapsed().as_millis() as u64;
         logging::log_info("rpc", &format!("system.health ok ({latency_ms} ms)"));
@@ -279,6 +279,7 @@ fn confirm_close_window(app: AppHandle) {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app

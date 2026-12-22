@@ -19,6 +19,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Validate release versions
+        run: python scripts/check_versions.py --tag $env:GITHUB_REF_NAME
+
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -58,6 +61,9 @@ jobs:
           }
 
           $overlay = @{
+            bundle = @{
+              createUpdaterArtifacts = $true
+            }
             plugins = @{
               updater = @{
                 pubkey = $env:TAURI_UPDATER_PUBLIC_KEY
@@ -82,14 +88,14 @@ jobs:
         shell: pwsh
         run: |
           $bundleDir = Resolve-Path src-tauri/target/release/bundle
-          $nsisZip = Get-ChildItem -Path $bundleDir -Filter *.nsis.zip -File -Recurse | Select-Object -First 1
-          if (-not $nsisZip) { throw "Tauri did not produce the signed NSIS updater archive." }
-          $signatureFile = "$($nsisZip.FullName).sig"
+          $nsisInstaller = Get-ChildItem -Path $bundleDir -Filter *-setup.exe -File -Recurse | Select-Object -First 1
+          if (-not $nsisInstaller) { throw "Tauri did not produce the NSIS installer updater artifact." }
+          $signatureFile = "$($nsisInstaller.FullName).sig"
           if (-not (Test-Path $signatureFile)) { throw "Missing updater signature: $signatureFile" }
 
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $tag = $env:GITHUB_REF_NAME
-          $assetName = [Uri]::EscapeDataString($nsisZip.Name)
+          $assetName = [Uri]::EscapeDataString($nsisInstaller.Name)
           $manifest = @{
             version = $version
             notes = "Kenthy $version"
@@ -106,7 +112,7 @@ jobs:
 
           $assets = @(
             Get-ChildItem -Path $bundleDir -File -Recurse |
-              Where-Object { $_.Extension -in @(".msi", ".exe", ".zip", ".sig") } |
+              Where-Object { $_.Extension -in @(".msi", ".exe", ".sig") } |
               ForEach-Object { $_.FullName }
           )
           $assets += $latestPath
@@ -130,7 +136,7 @@ jobs:
           $bundleDir = Resolve-Path src-tauri/target/release/bundle
           $assets = @(
             Get-ChildItem -Path $bundleDir -File -Recurse |
-              Where-Object { $_.Extension -in @(".msi", ".exe", ".zip", ".sig", ".json") -or $_.Name -eq "SHA256SUMS" } |
+              Where-Object { $_.Extension -in @(".msi", ".exe", ".sig") -or $_.Name -in @("latest.json", "SHA256SUMS") } |
               ForEach-Object { $_.FullName }
           )
           if ($assets.Count -lt 4) { throw "Expected installers, updater artifacts, and checksums to upload." }
