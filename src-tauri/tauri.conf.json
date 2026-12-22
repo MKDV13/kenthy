@@ -39,7 +39,9 @@
     "resources": {
       "../schemas/plugin.schema.json": "schemas/plugin.schema.json",
       "../engine/plugins/iv_dc": "engine/plugins/iv_dc",
-      "../engine/plugins/uv_vis": "engine/plugins/uv_vis"
+      "../engine/plugins/uv_vis": "engine/plugins/uv_vis",
+      "../engine/plugins/i_t": "engine/plugins/i_t",
+      "../engine/plugins/eis": "engine/plugins/eis"
     },
     "icon": [
       "icons/32x32.png",

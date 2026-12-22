@@ -208,12 +208,8 @@ impl SidecarConfig {
     }
 
     pub fn packaged_for(data_dir: PathBuf, resource_dir: PathBuf) -> Self {
-        let target = env!("KENTHY_TARGET_TRIPLE");
-        let executable_name = format!(
-            "kenthy-engine-{target}{}",
-            std::env::consts::EXE_SUFFIX
-        );
-        let sidecar_path = resource_dir.join("binaries").join(executable_name);
+        let current_exe = env::current_exe().ok();
+        let sidecar_path = resolve_packaged_sidecar(current_exe.as_deref(), &resource_dir);
         Self {
             python_override: Some(sidecar_path),
             args: vec![
@@ -234,6 +230,22 @@ impl SidecarConfig {
             data_dir,
         }
     }
+}
+
+fn resolve_packaged_sidecar(current_exe: Option<&Path>, resource_dir: &Path) -> PathBuf {
+    let installed_name = format!("kenthy-engine{}", std::env::consts::EXE_SUFFIX);
+    if let Some(installed_path) = current_exe
+        .and_then(Path::parent)
+        .map(|parent| parent.join(&installed_name))
+    {
+        if installed_path.is_file() {
+            return installed_path;
+        }
+    }
+
+    let target = env!("KENTHY_TARGET_TRIPLE");
+    let staged_name = format!("kenthy-engine-{target}{}", std::env::consts::EXE_SUFFIX);
+    resource_dir.join("binaries").join(staged_name)
 }
 
 type PendingSender = Sender<Result<Value, SidecarError>>;
@@ -619,6 +631,37 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
+
+    #[test]
+    fn packaged_sidecar_prefers_executable_sibling_and_falls_back_to_resources() {
+        let tmp = TempDir::new().expect("tempdir");
+        let app_dir = tmp.path().join("app");
+        let resource_dir = tmp.path().join("resources");
+        let binaries_dir = resource_dir.join("binaries");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        std::fs::create_dir_all(&binaries_dir).expect("create binaries dir");
+
+        let current_exe = app_dir.join("Kenthy.exe");
+        let sibling = app_dir.join(format!("kenthy-engine{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&sibling, b"sidecar").expect("write sidecar sibling");
+        let staged = binaries_dir.join(format!(
+            "kenthy-engine-{}{}",
+            env!("KENTHY_TARGET_TRIPLE"),
+            std::env::consts::EXE_SUFFIX
+        ));
+        std::fs::write(&staged, b"staged").expect("write staged sidecar");
+
+        assert_eq!(
+            resolve_packaged_sidecar(Some(&current_exe), &resource_dir),
+            sibling
+        );
+
+        std::fs::remove_file(&sibling).expect("remove sidecar sibling");
+        assert_eq!(
+            resolve_packaged_sidecar(Some(&current_exe), &resource_dir),
+            staged
+        );
+    }
 
     #[test]
     fn parses_valid_rpc_frames() {

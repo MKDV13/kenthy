@@ -279,6 +279,19 @@ def _reconfigure_utf8(stream: TextIO) -> None:
             pass
 
 
+def _resolve_resource_override(path: Path | None, resource_name: str) -> Path | None:
+    if path is None or path.exists():
+        return path
+    if getattr(sys, "frozen", False):
+        logger.warning(
+            "Packaged %s override does not exist at %s; using embedded bundle resources",
+            resource_name,
+            path,
+        )
+        return None
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Kenthy Python JSON-RPC 2.0 sidecar server")
     parser.add_argument("--data-dir", default=None, help="Directory for logs/engine.log")
@@ -304,8 +317,14 @@ def main(argv: list[str] | None = None) -> int:
 
     setup_logging(data_dir=args.data_dir, level=level, stderr_stream=sys.stderr)
 
-    plugins_dir = Path(args.plugins_dir) if args.plugins_dir else None
-    schema_path = Path(args.schema_path) if args.schema_path else None
+    plugins_dir = _resolve_resource_override(
+        Path(args.plugins_dir) if args.plugins_dir else None,
+        "plugins directory",
+    )
+    schema_path = _resolve_resource_override(
+        Path(args.schema_path) if args.schema_path else None,
+        "plugin schema",
+    )
     registry = PluginRegistry(plugins_dir=plugins_dir, schema_path=schema_path)
     registry.discover()
 

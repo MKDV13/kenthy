@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -11,12 +12,35 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "src-tauri" / "binaries"
 
 HIDDEN_IMPORTS = (
+    "engine.core",
+    "engine.core.batch",
+    "engine.core.style",
+    "scipy.optimize",
+    "pandas",
     "scipy.signal",
     "xlrd",
     "matplotlib.backends.backend_agg",
     "matplotlib.backends.backend_svg",
     "matplotlib.backends.backend_pdf",
 )
+
+
+def _plugin_data_entries(plugins_dir: Path) -> list[tuple[Path, str]]:
+    """Return all runtime plugin folders, excluding ignored templates."""
+    entries: list[tuple[Path, str]] = []
+    for plugin_dir in sorted(plugins_dir.iterdir(), key=lambda path: path.name):
+        if not plugin_dir.is_dir() or plugin_dir.name.startswith(("_", ".")):
+            continue
+        manifest_path = plugin_dir / "manifest.json"
+        if not manifest_path.is_file():
+            continue
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("id") != plugin_dir.name:
+            raise ValueError(
+                f"Plugin manifest id in {manifest_path} must match its directory name"
+            )
+        entries.append((plugin_dir, f"engine/plugins/{plugin_dir.name}"))
+    return entries
 
 
 def _host_target() -> str:
@@ -53,11 +77,10 @@ def _arguments(target: str) -> list[str]:
     for module in HIDDEN_IMPORTS:
         arguments.extend(["--hidden-import", module])
 
-    assets = (
+    assets = [
         (ROOT / "schemas" / "plugin.schema.json", "schemas"),
-        (ROOT / "engine" / "plugins" / "iv_dc", "engine/plugins/iv_dc"),
-        (ROOT / "engine" / "plugins" / "uv_vis", "engine/plugins/uv_vis"),
-    )
+        *_plugin_data_entries(ROOT / "engine" / "plugins"),
+    ]
     for source, destination in assets:
         if not source.exists():
             raise FileNotFoundError(f"Required sidecar bundle input does not exist: {source}")
