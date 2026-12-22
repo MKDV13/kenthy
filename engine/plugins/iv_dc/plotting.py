@@ -53,10 +53,10 @@ def prepare_plotting_dependencies() -> None:
     _load_matplotlib()
 
 
-def _atomic_write_new(target: Path, content: bytes) -> None:
+def _atomic_write(target: Path, content: bytes, *, overwrite: bool = False) -> None:
     if not target.parent.is_dir():
         raise ValueError(f"O diretório de destino não existe: {target.parent}")
-    if target.exists():
+    if not overwrite and target.exists():
         raise FileExistsError(f"O arquivo de destino já existe: {target}")
 
     fd, temp_name = tempfile.mkstemp(
@@ -70,7 +70,9 @@ def _atomic_write_new(target: Path, content: bytes) -> None:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        if os.name == "nt":
+        if overwrite:
+            os.replace(temp_path, target)
+        elif os.name == "nt":
             # Windows rename is atomic within one directory and refuses to replace
             # an existing destination.
             os.rename(temp_path, target)
@@ -416,6 +418,7 @@ def render_iv_figure(
     plot_style: dict[str, Any] | None = None,
     output_path: str | Path | None = None,
     return_base64: bool = False,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Render publication-grade OriginPro figure to file and/or base64 bytes."""
     if not series_list:
@@ -465,7 +468,7 @@ def render_iv_figure(
             )
         if not target.parent.is_dir():
             raise ValueError(f"O diretório de destino não existe: {target.parent}")
-        if target.exists():
+        if not overwrite and target.exists():
             raise FileExistsError(f"O arquivo de destino já existe: {target}")
     palette = get_palette_colors(style)
     fig_w = float(style["figure_width_in"])
@@ -540,7 +543,7 @@ def render_iv_figure(
 
     saved_path: str | None = None
     if target is not None:
-        _atomic_write_new(target, raw_bytes)
+        _atomic_write(target, raw_bytes, overwrite=overwrite)
         saved_path = str(target)
 
     payload: dict[str, Any] = {

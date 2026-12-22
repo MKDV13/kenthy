@@ -1,6 +1,7 @@
 import { Eye, EyeOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ScientificDataset } from "../../core/types";
+import { PLOT_PALETTES } from "../../core/store";
+import type { PlotPaletteId, ScientificDataset } from "../../core/types";
 import {
   CURRENT_UNIT_SCALE,
   VOLTAGE_UNIT_SCALE,
@@ -18,6 +19,7 @@ import type {
 interface IvChartProps {
   datasets: ScientificDataset[];
   config: IvPluginConfig;
+  paletteId?: PlotPaletteId;
   linearResults: Record<string, IvLinearAnalysisResponse>;
   opvResults: Record<string, IvOpvAnalysisResponse>;
   activeDatasetId: string | null;
@@ -77,6 +79,7 @@ function padDomain(min: number, max: number, padFrac = 0.07): [number, number] {
 export function IvChart({
   datasets,
   config,
+  paletteId = "okabe_ito",
   linearResults,
   opvResults,
   activeDatasetId,
@@ -130,9 +133,10 @@ export function IvChart({
           ? "Densidade de Corrente, J (mA/cm²)"
           : `${config.useCurrentDensity ? "Densidade de Corrente, J" : "Corrente, I"} (${iLabelUnit})`;
 
+  const paletteColors = PLOT_PALETTES[paletteId] ?? PLOT_PALETTES.okabe_ito;
   const computed = useMemo(() => {
     const visible = datasets
-      .map((ds, idx) => ({ ds, idx, style: getSeriesStyle(config, ds, idx) }))
+      .map((ds, idx) => ({ ds, idx, style: getSeriesStyle(config, ds, idx, paletteId) }))
       .filter((entry) => entry.style.visible);
 
     const allX: number[] = [];
@@ -234,7 +238,7 @@ export function IvChart({
     const [yMin, yMax] = allY.length ? padDomain(Math.min(...allY), Math.max(...allY), 0.08) : [-1, 1];
     const [pMin, pMax] = allP.length ? [0, Math.max(...allP) * 1.15 || 1] : [0, 1];
     return { visible, points, xMin, xMax, yMin, yMax, pMin, pMax };
-  }, [datasets, config, linearResults, opvResults, vScale, yScale]);
+  }, [datasets, config, paletteId, linearResults, opvResults, vScale, yScale]);
 
   const toPxX = (x: number) => pad.left + ((x - computed.xMin) / (computed.xMax - computed.xMin)) * plotW;
   const toPxY = (y: number) => pad.top + (1 - (y - computed.yMin) / (computed.yMax - computed.yMin)) * plotH;
@@ -535,7 +539,7 @@ export function IvChart({
                       <polyline fill="none" stroke={style.color} strokeWidth={2} points={fwdPts.join(" ")} />
                       <polyline
                         fill="none"
-                        stroke="#f97316"
+                        stroke={paletteColors[1 % paletteColors.length]!}
                         strokeWidth={1.9}
                         strokeDasharray="6 4"
                         points={revPts.join(" ")}
@@ -724,7 +728,7 @@ export function IvChart({
       {/* Interactive series legend */}
       <div className="iv-legend" aria-label="Legenda das séries">
         {datasets.map((ds, idx) => {
-          const style = getSeriesStyle(config, ds, idx);
+          const style = getSeriesStyle(config, ds, idx, paletteId);
           const maskedCount = ds.outlier_mask.filter(Boolean).length;
           return (
             <div

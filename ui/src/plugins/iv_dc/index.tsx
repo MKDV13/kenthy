@@ -1,7 +1,8 @@
 import { AlertTriangle, FileSpreadsheet, Sparkles, UploadCloud } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getBridge } from "../../core/bridge";
-import { useWorkbenchStore } from "../../core/store";
+import { formatWorkbenchError } from "../../core/errors";
+import { normalizePlotStyle, useWorkbenchStore } from "../../core/store";
 import type { ScientificDataset } from "../../core/types";
 import type { PluginViewProps, UiPluginEntry } from "../registry";
 import { IvChart } from "./IvChart";
@@ -53,13 +54,15 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 export function IvDcMainView({ manifest }: PluginViewProps) {
   const project = useWorkbenchStore((s) => s.project);
   const updateProject = useWorkbenchStore((s) => s.updateProject);
+  const invokePluginTask = useWorkbenchStore((s) => s.invokePluginTask);
   const pushToast = useWorkbenchStore((s) => s.pushToast);
 
   const linearResults = useIvRuntimeStore((s) => s.linearResults);
   const opvResults = useIvRuntimeStore((s) => s.opvResults);
   const analyzing = useIvRuntimeStore((s) => s.analyzing);
   const analysisError = useIvRuntimeStore((s) => s.error);
-  const setResults = useIvRuntimeStore((s) => s.setResults);
+  const setLinearResults = useIvRuntimeStore((s) => s.setLinearResults);
+  const setOpvResults = useIvRuntimeStore((s) => s.setOpvResults);
   const setAnalyzing = useIvRuntimeStore((s) => s.setAnalyzing);
   const setError = useIvRuntimeStore((s) => s.setError);
 
@@ -68,6 +71,7 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const config = useMemo(() => getIvConfig(project), [project]);
+  const plotStyle = useMemo(() => normalizePlotStyle(project.plot_style), [project.plot_style]);
   const datasets = useMemo(() => getIvDatasets(project), [project.datasets]);
   const activeDs =
     datasets.find((d) => d.id === config.activeDatasetId) ?? datasets[0] ?? null;
@@ -100,7 +104,15 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
     const bridge = getBridge();
     try {
       if (bridge.isNative()) {
-        const res = await bridge.invokePlugin(manifest.id, "parse_files", { files: payloadFiles });
+        const res = await invokePluginTask(
+          manifest.id,
+          "parse_files",
+          { files: payloadFiles },
+          {
+            label: "Importar I×V",
+            initialMessage: `Lendo ${payloadFiles.length} arquivo(s) I×V...`,
+          },
+        );
         const parsed = Array.isArray(res.datasets) ? (res.datasets as ScientificDataset[]) : [];
         const errs = Array.isArray(res.errors) ? (res.errors as Array<{ file: string; error: string }>) : [];
         appendDatasets(parsed, switchMode);
@@ -120,7 +132,12 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
         }
       }
     } catch (err) {
-      pushToast("error", `Erro ao importar arquivos I×V: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = formatWorkbenchError(err);
+      const cancelled = msg.includes("-32001") || msg.toLowerCase().includes("cancel");
+      pushToast(
+        cancelled ? "warning" : "error",
+        cancelled ? "Importação I×V cancelada pelo usuário." : `Erro ao importar arquivos I×V: ${msg}`,
+      );
     }
   };
 
@@ -191,59 +208,70 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
       const bridge = getBridge();
       setAnalyzing(true);
       try {
-        const nextLin: Record<string, IvLinearAnalysisResponse> = {};
-        const nextOpv: Record<string, IvOpvAnalysisResponse> = {};
-
-        await Promise.all(
-          datasets.map(async (ds) => {
-            const s = extractIvSeries(ds);
-            if (bridge.isNative()) {
-              const linPromise = bridge.invokePlugin(manifest.id, "analyze_linear", {
-                voltage: s.voltage,
-                current: s.current,
-                sweep_sign: s.sweepSign,
-                outlier_mask: ds.outlier_mask,
-                v_min: config.vMin,
-                v_max: config.vMax,
-                branch: config.branch,
-                include_intercept: config.includeIntercept,
-                geom_factor: config.geomFactor,
-                area_cm2: config.areaCm2,
-                v0_rectification: config.v0Rectification,
-                didv_smooth_window: config.didvSmoothWindow,
-              });
-              const opvPromise = bridge.invokePlugin(manifest.id, "analyze_opv", {
-                voltage: s.voltage,
-                current: s.current,
-                sweep_sign: s.sweepSign,
-                outlier_mask: ds.outlier_mask,
-                v_min: config.vMin,
-                v_max: config.vMax,
-                branch: config.branch,
-                area_cm2: config.areaCm2,
-                irradiance: config.irradianceMwCm2,
-                input_is_j: s.inputIsJ,
-                input_j_unit: s.inputJUnit,
-                invert_current: config.invertCurrent,
-              });
-              const [linRes, opvRes] = await Promise.all([linPromise, opvPromise]);
-              nextLin[ds.id] = linRes as unknown as IvLinearAnalysisResponse;
-              nextOpv[ds.id] = opvRes as unknown as IvOpvAnalysisResponse;
-            } else {
-              nextLin[ds.id] = computeLinearPreview(
-                s.voltage,
-                s.current,
-                ds.outlier_mask,
-                s.sweepSign,
-                config,
-              );
-              nextOpv[ds.id] = computeOpvPreview(s.voltage, s.current, ds.outlier_mask, config);
-            }
-          }),
-        );
-
-        if (reqSeqRef.current === seq) {
-          setResults(nextLin, nextOpv);
+        if (config.analysisMode === "opv") {
+          const nextOpv: Record<string, IvOpvAnalysisResponse> = {};
+          await Promise.all(
+            datasets.map(async (ds) => {
+              const s = extractIvSeries(ds);
+              if (bridge.isNative()) {
+                const opvRes = await bridge.invokePlugin(manifest.id, "analyze_opv", {
+                  voltage: s.voltage,
+                  current: s.current,
+                  sweep_sign: s.sweepSign,
+                  outlier_mask: ds.outlier_mask,
+                  v_min: config.vMin,
+                  v_max: config.vMax,
+                  branch: config.branch,
+                  area_cm2: config.areaCm2,
+                  irradiance: config.irradianceMwCm2,
+                  input_is_j: s.inputIsJ,
+                  input_j_unit: s.inputJUnit,
+                  invert_current: config.invertCurrent,
+                });
+                nextOpv[ds.id] = opvRes as unknown as IvOpvAnalysisResponse;
+              } else {
+                nextOpv[ds.id] = computeOpvPreview(s.voltage, s.current, ds.outlier_mask, config);
+              }
+            }),
+          );
+          if (reqSeqRef.current === seq) {
+            setOpvResults(nextOpv);
+          }
+        } else {
+          const nextLin: Record<string, IvLinearAnalysisResponse> = {};
+          await Promise.all(
+            datasets.map(async (ds) => {
+              const s = extractIvSeries(ds);
+              if (bridge.isNative()) {
+                const linRes = await bridge.invokePlugin(manifest.id, "analyze_linear", {
+                  voltage: s.voltage,
+                  current: s.current,
+                  sweep_sign: s.sweepSign,
+                  outlier_mask: ds.outlier_mask,
+                  v_min: config.vMin,
+                  v_max: config.vMax,
+                  branch: config.branch,
+                  include_intercept: config.includeIntercept,
+                  geom_factor: config.geomFactor,
+                  area_cm2: config.areaCm2,
+                  v0_rectification: config.v0Rectification,
+                  didv_smooth_window: config.didvSmoothWindow,
+                });
+                nextLin[ds.id] = linRes as unknown as IvLinearAnalysisResponse;
+              } else {
+                nextLin[ds.id] = computeLinearPreview(
+                  s.voltage,
+                  s.current,
+                  ds.outlier_mask,
+                  s.sweepSign,
+                  config,
+                );
+              }
+            }),
+          );
+          if (reqSeqRef.current === seq) {
+            setLinearResults(nextLin);
+          }
         }
       } catch (err) {
         if (reqSeqRef.current === seq) {
@@ -260,6 +288,7 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
   }, [
     manifest.id,
     datasets,
+    config.analysisMode,
     config.vMin,
     config.vMax,
     config.branch,
@@ -270,7 +299,8 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
     config.invertCurrent,
     config.v0Rectification,
     config.didvSmoothWindow,
-    setResults,
+    setLinearResults,
+    setOpvResults,
     setAnalyzing,
     setError,
   ]);
@@ -291,7 +321,7 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
   const handleUpdateSeriesStyle = (datasetId: string, patch: Partial<IvSeriesStyle>) => {
     updateProject((draft) => {
       const cfg = getIvConfig(draft);
-      const existing = cfg.seriesStyles[datasetId] ?? { color: "#38bdf8", visible: true };
+      const existing = cfg.seriesStyles[datasetId] ?? { visible: true };
       return patchIvConfig(draft, {
         seriesStyles: {
           ...cfg.seriesStyles,
@@ -413,6 +443,7 @@ export function IvDcMainView({ manifest }: PluginViewProps) {
           <IvChart
             datasets={datasets}
             config={config}
+            paletteId={plotStyle.palette}
             linearResults={linearResults}
             opvResults={opvResults}
             activeDatasetId={activeDs?.id ?? null}

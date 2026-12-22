@@ -1,11 +1,7 @@
 import { Copy } from "lucide-react";
-import {
-  PLOT_PALETTES,
-  normalizePlotStyle,
-  useWorkbenchStore,
-} from "../core/store";
-import type { PlotExportFormat, PlotPaletteId, PlotPresetId } from "../core/types";
+import { useWorkbenchStore } from "../core/store";
 import { uiPluginRegistry } from "../plugins/registry";
+import { GlobalPlotStyleSection } from "./GlobalPlotStyleSection";
 
 interface InspectorPanelProps {
   width: number;
@@ -20,8 +16,6 @@ export function InspectorPanel({ width }: InspectorPanelProps) {
   const engineHealth = useWorkbenchStore((s) => s.engineHealth);
   const appInfo = useWorkbenchStore((s) => s.appInfo);
   const updateProject = useWorkbenchStore((s) => s.updateProject);
-  const applyPlotPreset = useWorkbenchStore((s) => s.applyPlotPreset);
-  const updatePlotStyle = useWorkbenchStore((s) => s.updatePlotStyle);
   const pushToast = useWorkbenchStore((s) => s.pushToast);
   const pastLen = useWorkbenchStore((s) => s.past.length);
   const futureLen = useWorkbenchStore((s) => s.future.length);
@@ -44,9 +38,6 @@ export function InspectorPanel({ width }: InspectorPanelProps) {
       );
     }
   }
-
-  const plotStyle = normalizePlotStyle(project.plot_style);
-  const paletteColors = PLOT_PALETTES[plotStyle.palette];
 
   const handleCopyPath = async (label: string, value: string) => {
     try {
@@ -77,96 +68,7 @@ export function InspectorPanel({ width }: InspectorPanelProps) {
           />
         </div>
 
-        <div>
-          <div className="inspector-section-title">Estilo Global de Publicação</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div className="field">
-              <label htmlFor="global-plot-preset">Preset OriginPro</label>
-              <select
-                id="global-plot-preset"
-                className="inspector-select"
-                value={plotStyle.preset}
-                onChange={(e) => applyPlotPreset(e.target.value as PlotPresetId)}
-              >
-                <option value="origin_publication">Publicação OriginPro (7.2×5.0 in)</option>
-                <option value="presentation">Apresentação (8.6×5.4 in)</option>
-                <option value="compact_paper">Artigo Compacto (3.5×2.7 in)</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label
-                htmlFor="global-plot-palette"
-                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}
-              >
-                <span>Paleta</span>
-                <span className="style-swatches" aria-hidden="true">
-                  {paletteColors.slice(0, 5).map((hex) => (
-                    <span key={hex} className="style-swatch-dot" style={{ background: hex }} />
-                  ))}
-                </span>
-              </label>
-              <select
-                id="global-plot-palette"
-                className="inspector-select"
-                value={plotStyle.palette}
-                onChange={(e) => updatePlotStyle({ palette: e.target.value as PlotPaletteId })}
-              >
-                <option value="okabe_ito">Okabe-Ito (Daltonismo seguro)</option>
-                <option value="paul_tol">Paul Tol (Daltonismo seguro)</option>
-                <option value="classic_lab">Clássica Lab</option>
-              </select>
-            </div>
-
-            <div className="inspector-grid-2">
-              <div className="field">
-                <label htmlFor="global-plot-dpi">DPI</label>
-                <select
-                  id="global-plot-dpi"
-                  className="inspector-select"
-                  value={plotStyle.dpi}
-                  onChange={(e) => updatePlotStyle({ dpi: Number(e.target.value) as 150 | 300 | 600 })}
-                >
-                  <option value={150}>150 DPI</option>
-                  <option value={300}>300 DPI</option>
-                  <option value={600}>600 DPI</option>
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="global-plot-format">Formato</label>
-                <select
-                  id="global-plot-format"
-                  className="inspector-select"
-                  value={plotStyle.format}
-                  onChange={(e) => updatePlotStyle({ format: e.target.value as PlotExportFormat })}
-                >
-                  <option value="PNG">PNG</option>
-                  <option value="SVG">SVG</option>
-                  <option value="PDF">PDF</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="inspector-grid-2">
-              <label className="inspector-check">
-                <input
-                  type="checkbox"
-                  checked={plotStyle.grid}
-                  onChange={(e) => updatePlotStyle({ grid: e.target.checked })}
-                />
-                <span>Grade</span>
-              </label>
-              <label className="inspector-check">
-                <input
-                  type="checkbox"
-                  checked={plotStyle.ticks_in}
-                  onChange={(e) => updatePlotStyle({ ticks_in: e.target.checked })}
-                />
-                <span>Ticks internos</span>
-              </label>
-            </div>
-          </div>
-        </div>
+        <GlobalPlotStyleSection idPrefix="global-plot" />
 
         <div>
           <div className="inspector-section-title">Arquivo .kenthy</div>

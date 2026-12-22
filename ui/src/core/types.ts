@@ -144,6 +144,12 @@ export interface ActiveTask {
   startedAtMs: number;
 }
 
+export interface PluginTaskOptions {
+  label?: string;
+  initialMessage?: string;
+  timeoutMs?: number;
+}
+
 export interface DemoOutcome {
   status: "completed" | "cancelled" | "error";
   message: string;

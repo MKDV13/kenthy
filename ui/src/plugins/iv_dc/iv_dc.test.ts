@@ -1,8 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { createEmptyProject, useWorkbenchStore } from "../../core/store";
+import { PLOT_PALETTES, createEmptyProject, useWorkbenchStore } from "../../core/store";
 import { uiPluginRegistry } from "../registry";
 import { buildDemoOhmicCsv, computeLinearPreview, parseCsvPreview } from "./previewFallback";
-import { buildIvCsvExport, getIvConfig, getIvDatasets, patchIvConfig } from "./state";
+import {
+  DEFAULT_IV_CONFIG,
+  buildIvCsvExport,
+  getIvConfig,
+  getIvDatasets,
+  getSeriesStyle,
+  patchIvConfig,
+} from "./state";
+import { IV_DC_MANIFEST } from "./types";
 
 describe("iv_dc plugin", () => {
   beforeEach(() => {
@@ -17,6 +25,35 @@ describe("iv_dc plugin", () => {
   it("registers cleanly in the singleton uiPluginRegistry", () => {
     expect(uiPluginRegistry.has("iv_dc")).toBe(true);
     expect(uiPluginRegistry.get("iv_dc")?.fallbackManifest?.order).toBe(10);
+    expect(IV_DC_MANIFEST.actions.some((a) => a.name === "batch_process")).toBe(true);
+  });
+
+  it("drops redundant exportDpi/exportFormat and syncs colors with global palette", () => {
+    expect("exportDpi" in DEFAULT_IV_CONFIG).toBe(false);
+    expect("exportFormat" in DEFAULT_IV_CONFIG).toBe(false);
+
+    const legacy = createEmptyProject("Legacy");
+    legacy.workspace_state.iv_dc = { exportDpi: 600, exportFormat: "PDF" };
+    const cfg = getIvConfig(legacy);
+    expect("exportDpi" in cfg).toBe(false);
+    expect("exportFormat" in cfg).toBe(false);
+
+    const ds = parseCsvPreview("Sample.csv", buildDemoOhmicCsv());
+    expect(getSeriesStyle(cfg, ds, 0, "okabe_ito").color).toBe(PLOT_PALETTES.okabe_ito[0]);
+    expect(getSeriesStyle(cfg, ds, 0, "paul_tol").color).toBe(PLOT_PALETTES.paul_tol[0]);
+    expect(getSeriesStyle(cfg, ds, 1, "classic_lab").color).toBe(PLOT_PALETTES.classic_lab[1]);
+
+    const overrideCfg = {
+      ...cfg,
+      seriesStyles: { [ds.id]: { color: "#abcdef", visible: true } },
+    };
+    expect(getSeriesStyle(overrideCfg, ds, 0, "paul_tol").color).toBe("#abcdef");
+
+    // 1 click on global DPI/format creates exactly 1 Undo entry
+    useWorkbenchStore.getState().updatePlotStyle({ dpi: 600 });
+    expect(useWorkbenchStore.getState().past).toHaveLength(1);
+    useWorkbenchStore.getState().updatePlotStyle({ format: "SVG" });
+    expect(useWorkbenchStore.getState().past).toHaveLength(2);
   });
 
   it("persists datasets, style overrides, and inspector state in the project archive", () => {

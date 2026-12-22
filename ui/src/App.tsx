@@ -41,8 +41,13 @@ export function App() {
         save: () => void saveProject(false),
         open: () => void openProject(),
         exportFigure: () => {
-          if (useWorkbenchStore.getState().activeViewId !== "iv_dc") {
-            pushToast("warning", "Ctrl+E está disponível na ferramenta de curvas I×V.");
+          const state = useWorkbenchStore.getState();
+          const activeManifest = state.plugins.find((p) => p.id === state.activeViewId);
+          if (!activeManifest || !activeManifest.capabilities.export) {
+            pushToast(
+              "warning",
+              "Ctrl+E está disponível em plugins com suporte à exportação de figuras.",
+            );
             return;
           }
           window.dispatchEvent(new Event(EXPORT_FIGURE_EVENT));
@@ -59,7 +64,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, openProject, saveProject, dismissToast]);
+  }, [undo, redo, openProject, saveProject, dismissToast, pushToast]);
 
   useEffect(() => {
     if (!dragTarget) return;

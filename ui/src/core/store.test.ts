@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetBridgeAdapter, setBridgeAdapter, type BridgeAdapter } from "./bridge";
-import { createEmptyProject, useWorkbenchStore } from "./store";
-import type { RpcProgressParams } from "./types";
+import { createEmptyProject, resolvePluginForFile, useWorkbenchStore } from "./store";
+import type { PluginManifest, RpcProgressParams } from "./types";
 
 function makeMockBridge(overrides: Partial<BridgeAdapter> = {}): {
   adapter: BridgeAdapter;
@@ -94,6 +94,10 @@ describe("useWorkbenchStore", () => {
     });
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("supports structured undo/redo history for project updates", () => {
     const store = useWorkbenchStore.getState();
     store.updateProject((draft) => ({ ...draft, name: "Amostra A" }));
@@ -111,10 +115,11 @@ describe("useWorkbenchStore", () => {
     expect(useWorkbenchStore.getState().project.name).toBe("Amostra B");
   });
 
-  it("persists the selected plugin view and resets it when opening a project without one", async () => {
+  it("changes active view without dirtying project or pushing undo history", async () => {
     useWorkbenchStore.getState().setActiveView("iv_dc");
     expect(useWorkbenchStore.getState().project.active_plugin).toBe("iv_dc");
-    expect(useWorkbenchStore.getState().isDirty).toBe(true);
+    expect(useWorkbenchStore.getState().isDirty).toBe(false);
+    expect(useWorkbenchStore.getState().canUndo()).toBe(false);
 
     const { adapter } = makeMockBridge({
       pickOpenProjectPath: async () => "C:\\tmp\\workbench.kenthy",
@@ -126,6 +131,131 @@ describe("useWorkbenchStore", () => {
     expect(useWorkbenchStore.getState().activeViewId).toBe("workbench");
     expect(useWorkbenchStore.getState().project.active_plugin).toBeNull();
     expect(useWorkbenchStore.getState().isDirty).toBe(false);
+  });
+
+  it("tracks plugin tasks with real progress, cancellation, and cleanup", async () => {
+    const cancelSpy = vi.fn(async (requestId: string) => ({
+      request_id: requestId,
+      cancelled: true,
+    }));
+    let rejectTask: ((err: Error) => void) | null = null;
+    const { adapter, emitProgress } = makeMockBridge({
+      cancelRequest: cancelSpy,
+      invokePlugin: () =>
+        new Promise((_resolve, reject) => {
+          rejectTask = reject;
+        }),
+    });
+    setBridgeAdapter(adapter);
+    await useWorkbenchStore.getState().initialize();
+
+    const taskPromise = useWorkbenchStore
+      .getState()
+      .invokePluginTask("iv_dc", "batch_process", { items: [] }, { label: "Lote I×V" });
+    const reqId = Object.keys(useWorkbenchStore.getState().tasks)[0];
+    expect(reqId).toBeDefined();
+    expect(useWorkbenchStore.getState().tasks[reqId!]?.label).toBe("Lote I×V");
+
+    emitProgress({ request_id: reqId!, percent: 55, message: "Item 2/4", stage: "batch" });
+    expect(useWorkbenchStore.getState().tasks[reqId!]?.percent).toBe(55);
+
+    await useWorkbenchStore.getState().cancelTask(reqId!);
+    expect(cancelSpy).toHaveBeenCalledWith(reqId);
+
+    rejectTask!(new Error("JSON-RPC error (-32001): cancelled"));
+    await expect(taskPromise).rejects.toThrow("-32001");
+    expect(Object.keys(useWorkbenchStore.getState().tasks)).toHaveLength(0);
+  });
+
+  it("supports dataset selection, rename, and removal with undo/redo", () => {
+    const ds = {
+      id: "ds-1",
+      name: "Curva A",
+      plugin_id: "iv_dc",
+      source_file: "a.csv",
+      series: [{ name: "voltage", label: "V", unit: "V", values: [0, 1] }],
+      outlier_mask: [false, false],
+      metadata: {},
+      created_at: new Date().toISOString(),
+    };
+    useWorkbenchStore.getState().updateProject((draft) => ({
+      ...draft,
+      datasets: [ds],
+      workspace_state: {
+        ...draft.workspace_state,
+        iv_dc: { seriesStyles: { "ds-1": { visible: true, label: "Curva A" } } },
+      },
+    }));
+    useWorkbenchStore.setState({ isDirty: false });
+
+    useWorkbenchStore.getState().selectDataset("ds-1");
+    expect(useWorkbenchStore.getState().activeViewId).toBe("iv_dc");
+    expect(useWorkbenchStore.getState().isDirty).toBe(false);
+
+    useWorkbenchStore.getState().renameDataset("ds-1", "Curva Renomeada");
+    expect(useWorkbenchStore.getState().project.datasets[0]?.name).toBe("Curva Renomeada");
+    expect(useWorkbenchStore.getState().isDirty).toBe(true);
+
+    useWorkbenchStore.getState().undo();
+    expect(useWorkbenchStore.getState().project.datasets[0]?.name).toBe("Curva A");
+
+    useWorkbenchStore.getState().removeDataset("ds-1");
+    expect(useWorkbenchStore.getState().project.datasets).toHaveLength(0);
+
+    useWorkbenchStore.getState().undo();
+    expect(useWorkbenchStore.getState().project.datasets).toHaveLength(1);
+  });
+
+  it("routes files to active plugin first or by manifest extensions", () => {
+    const plugins: PluginManifest[] = [
+      {
+        id: "alpha",
+        name: "Alpha",
+        version: "1.0.0",
+        icon: "activity",
+        order: 1,
+        description: "Alpha plugin",
+        extensions: [".csv", ".txt"],
+        actions: [{ name: "parse_files", label: "Import", description: "Import" }],
+        capabilities: { import: true, export: true, fit: true, batch: true },
+      },
+      {
+        id: "beta",
+        name: "Beta",
+        version: "1.0.0",
+        icon: "layers",
+        order: 2,
+        description: "Beta plugin",
+        extensions: [".txt", ".xy"],
+        actions: [{ name: "parse_files", label: "Import", description: "Import" }],
+        capabilities: { import: true, export: false, fit: true, batch: false },
+      },
+    ];
+
+    expect(resolvePluginForFile("dados.txt", plugins, "beta")?.id).toBe("beta");
+    expect(resolvePluginForFile("dados.txt", plugins, "workbench")?.id).toBe("alpha");
+    expect(resolvePluginForFile("difracao.xy", plugins, "alpha")?.id).toBe("beta");
+    expect(resolvePluginForFile("imagem.png", plugins, "workbench")).toBeNull();
+  });
+
+  it("asks confirmation before discarding unsaved changes on new/open project", async () => {
+    const confirmMock = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirmMock);
+
+    useWorkbenchStore.getState().updateProject((draft) => ({ ...draft, name: "Editado" }));
+    expect(useWorkbenchStore.getState().isDirty).toBe(true);
+
+    useWorkbenchStore.getState().newProject("Outro");
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(useWorkbenchStore.getState().project.name).toBe("Editado");
+
+    const { adapter } = makeMockBridge({
+      pickOpenProjectPath: async () => "C:\\tmp\\other.kenthy",
+    });
+    setBridgeAdapter(adapter);
+    await useWorkbenchStore.getState().openProject();
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    expect(useWorkbenchStore.getState().project.name).toBe("Editado");
   });
 
   it("stores and dismisses user-facing error notifications", () => {

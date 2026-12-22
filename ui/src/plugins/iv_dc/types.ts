@@ -1,17 +1,22 @@
-import type { PlotExportDpi, PluginManifest } from "../../core/types";
+import type { PluginManifest } from "../../core/types";
 
 export type IvPlotMode = "linear" | "semilog" | "didv" | "hysteresis" | "opv";
 export type IvAnalysisMode = "ohmic" | "opv";
 export type IvBranchFilter = "all" | "forward" | "reverse";
 export type IvVoltageUnit = "V" | "mV";
 export type IvCurrentUnit = "A" | "mA" | "µA" | "nA";
-export type IvExportFormat = "PNG" | "SVG" | "PDF";
 export type IvLegendLoc = "best" | "upper left" | "lower right" | "outside_right" | "none";
 
 export interface IvSeriesStyle {
-  color: string;
+  color?: string;
   visible: boolean;
   label?: string;
+}
+
+export interface ResolvedIvSeriesStyle {
+  color: string;
+  visible: boolean;
+  label: string;
 }
 
 export interface IvPluginConfig {
@@ -32,8 +37,6 @@ export interface IvPluginConfig {
   thicknessCm: number | null;
   v0Rectification: number;
   didvSmoothWindow: number;
-  exportDpi: PlotExportDpi;
-  exportFormat: IvExportFormat;
   legendLoc: IvLegendLoc;
   seriesStyles: Record<string, IvSeriesStyle>;
 }
@@ -208,6 +211,14 @@ export const IV_DC_MANIFEST: PluginManifest = {
       label: "Exportar Figura de Publicação",
       description:
         "Gera figura Matplotlib em estilo OriginPro (PNG, SVG ou PDF) em 150–600 DPI com eixos e unidades físicas explícitas.",
+      supports_progress: true,
+      supports_cancel: true,
+    },
+    {
+      name: "batch_process",
+      label: "Processamento em Lote I×V",
+      description:
+        "Processa em lote N arquivos ou curvas I×V (análise linear/OPV e exportação opcional de figuras) com isolamento de falhas, progresso e cancelamento cooperativo.",
       supports_progress: true,
       supports_cancel: true,
     },

@@ -34,6 +34,13 @@
       "description": "Gera figura Matplotlib em estilo OriginPro (PNG, SVG ou PDF) em 300–600 DPI com eixos e unidades físicas explícitas.",
       "supports_progress": true,
       "supports_cancel": true
+    },
+    {
+      "name": "batch_process",
+      "label": "Processamento em Lote I×V",
+      "description": "Processa em lote N arquivos ou curvas I×V (análise linear/OPV e exportação opcional de figuras) com isolamento de falhas, progresso e cancelamento cooperativo.",
+      "supports_progress": true,
+      "supports_cancel": true
     }
   ],
   "capabilities": {

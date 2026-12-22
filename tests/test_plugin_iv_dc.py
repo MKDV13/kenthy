@@ -89,6 +89,7 @@ def test_plugin_discover_and_imports_stay_lazy() -> None:
         "reg = PluginRegistry(); "
         "reg.discover(); "
         "assert reg.list_errors() == []; "
+        "import engine.core.batch; "
         "import engine.plugins.iv_dc.plugin; "
         "import engine.plugins.iv_dc.parser; "
         "import engine.plugins.iv_dc.analysis; "
@@ -492,16 +493,228 @@ def test_export_action_rejects_unsupported_dpi() -> None:
 def test_export_action_preloads_rendering_modules_before_worker_dispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from engine.plugins.iv_dc import plotting, plugin
+    from engine.plugins.iv_dc import parser, plotting, plugin
 
     calls: list[str] = []
     monkeypatch.setattr(
+        parser,
+        "prepare_parse_dependencies",
+        lambda: calls.append("parse"),
+    )
+    monkeypatch.setattr(
         plotting,
         "prepare_plotting_dependencies",
-        lambda: calls.append(threading.current_thread().name),
+        lambda: calls.append("plot"),
     )
+    imported: list[str] = []
+    monkeypatch.setattr(
+        plugin.importlib,
+        "import_module",
+        lambda name: imported.append(name),
+    )
+
     plugin.prepare_action("export_figure")
-    assert calls == [threading.current_thread().name]
+    assert calls == ["plot"]
+
+    calls.clear()
+    plugin.prepare_action("analyze_linear")
+    assert calls == ["parse"]
+    assert "scipy.signal" in imported
+
+    calls.clear()
+    imported.clear()
+    plugin.prepare_action("analyze_opv")
+    assert calls == ["parse"]
+    assert imported == []
+
+    calls.clear()
+    plugin.prepare_action("batch_process")
+    assert calls == ["parse", "plot"]
+    assert "scipy.signal" in imported
+
+
+def test_export_figure_overwrite_atomic_and_batch_protection(tmp_path: Path) -> None:
+    from engine.plugins.iv_dc.plugin import handle_action
+    from engine.protocol import ErrorCode, RpcError
+
+    target = tmp_path / "overwrite_me.png"
+    target.write_bytes(b"old-content")
+
+    # Direct render with overwrite=True replaces atomically without leaving .tmp files
+    res = render_iv_figure(
+        [{"voltage": [0.0, 1.0], "current": [0.0, 1e-3]}],
+        mode="linear",
+        fmt="PNG",
+        dpi=150,
+        output_path=target,
+        overwrite=True,
+    )
+    assert res["output_path"] == str(target)
+    assert target.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    # RPC export_figure defaults to overwrite=True (confirmed via native Save dialog)
+    rpc_res = handle_action(
+        "export_figure",
+        {
+            "series": [{"voltage": [0.0, 1.0], "current": [0.0, 2e-3]}],
+            "mode": "linear",
+            "format": "PNG",
+            "dpi": 150,
+            "output_path": str(target),
+        },
+        lambda *_args: None,
+        threading.Event(),
+    )
+    assert rpc_res["output_path"] == str(target)
+    assert target.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Explicit overwrite=False still refuses to clobber
+    with pytest.raises(RpcError) as err:
+        handle_action(
+            "export_figure",
+            {
+                "series": [{"voltage": [0.0, 1.0], "current": [0.0, 2e-3]}],
+                "mode": "linear",
+                "format": "PNG",
+                "dpi": 150,
+                "output_path": str(target),
+                "overwrite": False,
+            },
+            lambda *_args: None,
+            threading.Event(),
+        )
+    assert err.value.code == ErrorCode.PLUGIN_ERROR
+
+
+def test_batch_process_isolation_export_and_cancel_rpc(tmp_path: Path) -> None:
+    from engine.plugins.iv_dc.plugin import handle_action
+
+    export_dir = tmp_path / "batch_out"
+    export_dir.mkdir()
+    existing = export_dir / "existente.png"
+    existing.write_bytes(b"preserve-me")
+
+    events: list[float] = []
+    valid_csv = "Voltage (V),Current (A)\n-1.0,-1e-3\n0.0,0.0\n1.0,1e-3\n"
+    res = handle_action(
+        "batch_process",
+        {
+            "mode": "linear",
+            "export_dir": str(export_dir),
+            "format": "PNG",
+            "dpi": 150,
+            "overwrite": False,
+            "items": [
+                {"name": "ok_curve.csv", "content_text": valid_csv},
+                {"name": "broken.csv", "content_text": "not,numeric\nfoo,bar\n"},
+                {"name": "existente.csv", "content_text": valid_csv},
+            ],
+        },
+        lambda pct, _msg, _stg: events.append(pct),
+        threading.Event(),
+    )
+    assert res["summary"]["total"] == 3
+    assert res["summary"]["succeeded"] == 1
+    assert res["summary"]["failed"] == 2
+    assert (export_dir / "ok_curve.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert existing.read_bytes() == b"preserve-me"
+    assert events[0] == 0.0 and events[-1] == 100.0
+    _assert_no_non_finite(res)
+
+    # End-to-end RPC cooperative cancellation of batch_process returns -32001
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-m", "engine.rpc_server", "--data-dir", str(tmp_path)],
+        cwd=str(REPO_ROOT),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    frames: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            frames.put(line)
+        frames.put(None)
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    try:
+        assert proc.stdin is not None
+        # Build many items so cancellation reliably hits mid-flight
+        items = [
+            {"name": f"c_{k}.csv", "content_text": valid_csv}
+            for k in range(30)
+        ]
+        req = {
+            "jsonrpc": "2.0",
+            "id": "batch-cancel",
+            "method": "plugin.iv_dc.batch_process",
+            "params": {
+                "mode": "both",
+                "export_dir": str(export_dir),
+                "format": "PNG",
+                "dpi": 150,
+                "overwrite": True,
+                "items": items,
+            },
+        }
+        proc.stdin.write(json.dumps(req, separators=(",", ":")) + "\n")
+        proc.stdin.flush()
+
+        # Wait for first progress frame confirming worker is running
+        deadline = time.monotonic() + 18
+        saw_progress = False
+        while time.monotonic() < deadline:
+            raw = frames.get(timeout=max(0.1, deadline - time.monotonic()))
+            assert raw is not None
+            frame = json.loads(raw)
+            if frame.get("method") == "progress" and frame["params"]["request_id"] == "batch-cancel":
+                saw_progress = True
+                break
+        assert saw_progress
+
+        cancel_req = {
+            "jsonrpc": "2.0",
+            "id": "cancel-batch-cmd",
+            "method": "system.cancel",
+            "params": {"request_id": "batch-cancel"},
+        }
+        proc.stdin.write(json.dumps(cancel_req, separators=(",", ":")) + "\n")
+        proc.stdin.flush()
+
+        responses: dict[str, dict[str, Any]] = {}
+        while time.monotonic() < deadline and (
+            "cancel-batch-cmd" not in responses or "batch-cancel" not in responses
+        ):
+            raw = frames.get(timeout=max(0.1, deadline - time.monotonic()))
+            assert raw is not None
+            frame = json.loads(raw)
+            if "id" in frame:
+                responses[str(frame["id"])] = frame
+
+        assert responses["cancel-batch-cmd"]["result"] == {
+            "request_id": "batch-cancel",
+            "cancelled": True,
+        }
+        assert responses["batch-cancel"]["error"]["code"] == -32001
+
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.stdin is not None and not proc.stdin.closed:
+            proc.stdin.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        t.join(timeout=2)
 
 
 def test_rpc_server_end_to_end_iv_dc_no_nan(tmp_path: Path) -> None:

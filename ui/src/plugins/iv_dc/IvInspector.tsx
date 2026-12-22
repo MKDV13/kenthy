@@ -1,14 +1,10 @@
-import { Copy, Download, ImageDown, RotateCcw } from "lucide-react";
-import { useEffect } from "react";
+import { Copy, Download, FolderDown, ImageDown, RotateCcw } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { GlobalPlotStyleSection } from "../../components/GlobalPlotStyleSection";
 import { getBridge } from "../../core/bridge";
-import { EXPORT_FIGURE_EVENT } from "../../core/shortcuts";
 import { formatWorkbenchError } from "../../core/errors";
-import {
-  PLOT_PALETTES,
-  normalizePlotStyle,
-  useWorkbenchStore,
-} from "../../core/store";
-import type { PlotExportFormat, PlotPaletteId, PlotPresetId } from "../../core/types";
+import { EXPORT_FIGURE_EVENT } from "../../core/shortcuts";
+import { normalizePlotStyle, useWorkbenchStore } from "../../core/store";
 import type { PluginViewProps } from "../registry";
 import {
   buildIvCsvExport,
@@ -31,8 +27,7 @@ import type {
 export function IvInspectorView(_props: PluginViewProps) {
   const project = useWorkbenchStore((s) => s.project);
   const updateProject = useWorkbenchStore((s) => s.updateProject);
-  const applyPlotPreset = useWorkbenchStore((s) => s.applyPlotPreset);
-  const updatePlotStyle = useWorkbenchStore((s) => s.updatePlotStyle);
+  const invokePluginTask = useWorkbenchStore((s) => s.invokePluginTask);
   const pushToast = useWorkbenchStore((s) => s.pushToast);
 
   const linearResults = useIvRuntimeStore((s) => s.linearResults);
@@ -40,7 +35,6 @@ export function IvInspectorView(_props: PluginViewProps) {
 
   const config = getIvConfig(project);
   const plotStyle = normalizePlotStyle(project.plot_style);
-  const paletteColors = PLOT_PALETTES[plotStyle.palette];
   const datasets = getIvDatasets(project);
   const activeDs =
     datasets.find((d) => d.id === config.activeDatasetId) ?? datasets[0] ?? null;
@@ -110,57 +104,194 @@ export function IvInspectorView(_props: PluginViewProps) {
         { name: plotStyle.format, extensions: [ext] },
       ]);
       if (!target) return;
-      const visible = datasets.filter((d, idx) => {
-        const style = config.seriesStyles[d.id];
-        return (style?.visible ?? true) && idx >= 0;
-      });
-      await bridge.invokePlugin("iv_dc", "export_figure", {
-        mode: modeMap[config.plotMode],
-        format: plotStyle.format,
-        dpi: plotStyle.dpi,
-        plot_style: plotStyle,
-        output_path: target,
-        options: {
-          voltage_unit: config.voltageUnit,
-          current_unit: config.currentUnit,
-          use_density: config.useCurrentDensity,
-          area_cm2: config.areaCm2,
-          irradiance_mw_cm2: config.irradianceMwCm2,
-          invert_current: config.invertCurrent,
-          v_min: config.vMin,
-          v_max: config.vMax,
-          branch: config.branch,
-          include_intercept: config.includeIntercept,
-          v0_rectification: config.v0Rectification,
-          didv_smooth_window: config.didvSmoothWindow,
-          legend_loc: config.legendLoc,
-          grid: plotStyle.grid,
+      const visible = datasets.filter((d) => config.seriesStyles[d.id]?.visible ?? true);
+      if (visible.length === 0) {
+        pushToast("warning", "Nenhuma série visível para exportar.");
+        return;
+      }
+      await invokePluginTask(
+        "iv_dc",
+        "export_figure",
+        {
+          mode: modeMap[config.plotMode],
+          format: plotStyle.format,
+          dpi: plotStyle.dpi,
+          plot_style: plotStyle,
+          output_path: target,
+          overwrite: true,
+          options: {
+            voltage_unit: config.voltageUnit,
+            current_unit: config.currentUnit,
+            use_density: config.useCurrentDensity,
+            area_cm2: config.areaCm2,
+            irradiance_mw_cm2: config.irradianceMwCm2,
+            invert_current: config.invertCurrent,
+            v_min: config.vMin,
+            v_max: config.vMax,
+            branch: config.branch,
+            include_intercept: config.includeIntercept,
+            v0_rectification: config.v0Rectification,
+            didv_smooth_window: config.didvSmoothWindow,
+            legend_loc: config.legendLoc,
+            grid: plotStyle.grid,
+          },
+          series: visible.map((ds) => {
+            const byName = new Map(ds.series.map((s) => [s.name, s.values]));
+            return {
+              label: config.seriesStyles[ds.id]?.label || ds.name,
+              color: config.seriesStyles[ds.id]?.color,
+              voltage: byName.get("voltage") ?? [],
+              current: byName.get("current") ?? [],
+              sweep_sign: byName.get("sweep_sign"),
+              outlier_mask: ds.outlier_mask,
+            };
+          }),
         },
-        series: visible.map((ds) => {
-          const byName = new Map(ds.series.map((s) => [s.name, s.values]));
-          return {
-            label: config.seriesStyles[ds.id]?.label || ds.name,
-            color: config.seriesStyles[ds.id]?.color,
-            voltage: byName.get("voltage") ?? [],
-            current: byName.get("current") ?? [],
-            sweep_sign: byName.get("sweep_sign"),
-            outlier_mask: ds.outlier_mask,
-          };
-        }),
-      });
+        {
+          label: "Exportar Figura",
+          initialMessage: `Renderizando ${plotStyle.format} (${plotStyle.dpi} DPI)...`,
+        },
+      );
       pushToast("success", `Figura ${plotStyle.format} (${plotStyle.dpi} DPI) salva.`);
     } catch (err) {
-      pushToast("error", `Erro ao exportar figura: ${formatWorkbenchError(err)}`);
+      const msg = formatWorkbenchError(err);
+      const cancelled = msg.includes("-32001") || msg.toLowerCase().includes("cancel");
+      pushToast(
+        cancelled ? "warning" : "error",
+        cancelled ? "Exportação cancelada pelo usuário." : `Erro ao exportar figura: ${msg}`,
+      );
     }
   };
 
+  const handleBatchExport = async () => {
+    if (datasets.length === 0) return;
+    const bridge = getBridge();
+    if (!bridge.isNative()) {
+      pushToast("warning", "Processamento em lote requer o sidecar Tauri ativo.");
+      return;
+    }
+    const visible = datasets.filter((d) => config.seriesStyles[d.id]?.visible ?? true);
+    if (visible.length === 0) {
+      pushToast("warning", "Nenhuma série visível para processar em lote.");
+      return;
+    }
+    const ext = plotStyle.format.toLowerCase();
+    const modeMap: Record<IvPluginConfig["plotMode"], string> = {
+      linear: "linear",
+      semilog: "semilog",
+      didv: "didv",
+      hysteresis: "hysteresis",
+      opv: "opv_combined",
+    };
+
+    try {
+      const samplePath = await bridge.pickSaveFile(`lote_iv_dc.${ext}`, [
+        { name: `${plotStyle.format} (diretório de saída)`, extensions: [ext] },
+      ]);
+      if (!samplePath) return;
+      const sepIdx = Math.max(samplePath.lastIndexOf("\\"), samplePath.lastIndexOf("/"));
+      const exportDir = sepIdx >= 0 ? samplePath.slice(0, sepIdx) : samplePath;
+      if (!exportDir) {
+        pushToast("warning", "Diretório de saída inválido.");
+        return;
+      }
+
+      const items = visible.map((ds) => {
+        const byName = new Map(ds.series.map((s) => [s.name, s.values]));
+        return {
+          id: ds.id,
+          label: config.seriesStyles[ds.id]?.label || ds.name,
+          color: config.seriesStyles[ds.id]?.color,
+          voltage: byName.get("voltage") ?? [],
+          current: byName.get("current") ?? [],
+          sweep_sign: byName.get("sweep_sign"),
+          outlier_mask: ds.outlier_mask,
+          input_is_j: Boolean(ds.metadata.input_is_current_density),
+          input_j_unit:
+            typeof ds.metadata.input_j_unit === "string"
+              ? ds.metadata.input_j_unit
+              : "mA/cm²",
+        };
+      });
+
+      const res = await invokePluginTask<{
+        summary?: { total?: number; succeeded?: number; failed?: number };
+        errors?: Array<{ item?: string; error?: string }>;
+      }>(
+        "iv_dc",
+        "batch_process",
+        {
+          items,
+          mode: config.analysisMode === "opv" ? "opv" : "linear",
+          export_dir: exportDir,
+          figure_mode: modeMap[config.plotMode],
+          format: plotStyle.format,
+          dpi: plotStyle.dpi,
+          plot_style: plotStyle,
+          overwrite: false,
+          analysis_options: {
+            v_min: config.vMin,
+            v_max: config.vMax,
+            branch: config.branch,
+            include_intercept: config.includeIntercept,
+            geom_factor: config.geomFactor,
+            area_cm2: config.areaCm2,
+            irradiance: config.irradianceMwCm2,
+            invert_current: config.invertCurrent,
+            v0_rectification: config.v0Rectification,
+            didv_smooth_window: config.didvSmoothWindow,
+          },
+          figure_options: {
+            voltage_unit: config.voltageUnit,
+            current_unit: config.currentUnit,
+            use_density: config.useCurrentDensity,
+            area_cm2: config.areaCm2,
+            irradiance_mw_cm2: config.irradianceMwCm2,
+            invert_current: config.invertCurrent,
+            v_min: config.vMin,
+            v_max: config.vMax,
+            branch: config.branch,
+            include_intercept: config.includeIntercept,
+            v0_rectification: config.v0Rectification,
+            didv_smooth_window: config.didvSmoothWindow,
+            legend_loc: config.legendLoc,
+            grid: plotStyle.grid,
+          },
+        },
+        {
+          label: "Lote I×V",
+          initialMessage: `Processando lote de ${items.length} série(s)...`,
+        },
+      );
+
+      const ok = res.summary?.succeeded ?? 0;
+      const fail = res.summary?.failed ?? 0;
+      if (fail > 0) {
+        const firstErr = res.errors?.[0]?.error ?? "";
+        pushToast("warning", `Lote concluído: ${ok} ok, ${fail} falha(s). ${firstErr}`);
+      } else {
+        pushToast("success", `Lote concluído: ${ok} figura(s) salva(s) em ${exportDir}`);
+      }
+    } catch (err) {
+      const msg = formatWorkbenchError(err);
+      const cancelled = msg.includes("-32001") || msg.toLowerCase().includes("cancel");
+      pushToast(
+        cancelled ? "warning" : "error",
+        cancelled ? "Lote cancelado pelo usuário." : `Erro no lote I×V: ${msg}`,
+      );
+    }
+  };
+
+  const exportFigureRef = useRef(handleExportFigure);
+  exportFigureRef.current = handleExportFigure;
+
   useEffect(() => {
     const handleExportRequest = () => {
-      void handleExportFigure();
+      void exportFigureRef.current();
     };
     window.addEventListener(EXPORT_FIGURE_EVENT, handleExportRequest);
     return () => window.removeEventListener(EXPORT_FIGURE_EVENT, handleExportRequest);
-  });
+  }, []);
 
   const activeLin = activeDs ? linearResults[activeDs.id] : undefined;
   const activeOpv = activeDs ? opvResults[activeDs.id] : undefined;
@@ -462,96 +593,7 @@ export function IvInspectorView(_props: PluginViewProps) {
       {/* Export section (linked to global OriginPro publication style) */}
       <div className="iv-inspector-section" style={{ borderBottom: "none", paddingBottom: 0 }}>
         <span className="iv-inspector-title">Estilo Global &amp; Exportação</span>
-        <div className="field">
-          <label htmlFor="iv-plot-preset">Preset OriginPro</label>
-          <select
-            id="iv-plot-preset"
-            className="iv-select"
-            value={plotStyle.preset}
-            onChange={(e) => applyPlotPreset(e.target.value as PlotPresetId)}
-          >
-            <option value="origin_publication">Publicação OriginPro</option>
-            <option value="presentation">Apresentação</option>
-            <option value="compact_paper">Artigo Compacto</option>
-          </select>
-        </div>
-        <div className="field">
-          <label
-            htmlFor="iv-plot-palette"
-            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}
-          >
-            <span>Paleta</span>
-            <span className="style-swatches" aria-hidden="true">
-              {paletteColors.slice(0, 5).map((hex) => (
-                <span key={hex} className="style-swatch-dot" style={{ background: hex }} />
-              ))}
-            </span>
-          </label>
-          <select
-            id="iv-plot-palette"
-            className="iv-select"
-            value={plotStyle.palette}
-            onChange={(e) => updatePlotStyle({ palette: e.target.value as PlotPaletteId })}
-          >
-            <option value="okabe_ito">Okabe-Ito</option>
-            <option value="paul_tol">Paul Tol</option>
-            <option value="classic_lab">Clássica Lab</option>
-          </select>
-        </div>
-        <div className="iv-grid-2">
-          <div className="field">
-            <label htmlFor="iv-dpi">DPI</label>
-            <select
-              id="iv-dpi"
-              className="iv-select"
-              value={plotStyle.dpi}
-              onChange={(e) => {
-                const dpiVal = Number(e.target.value) as 150 | 300 | 600;
-                updatePlotStyle({ dpi: dpiVal });
-                updateCfg({ exportDpi: dpiVal });
-              }}
-            >
-              <option value={150}>150 DPI</option>
-              <option value={300}>300 DPI</option>
-              <option value={600}>600 DPI</option>
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="iv-fmt">Formato</label>
-            <select
-              id="iv-fmt"
-              className="iv-select"
-              value={plotStyle.format}
-              onChange={(e) => {
-                const fmtVal = e.target.value as PlotExportFormat;
-                updatePlotStyle({ format: fmtVal });
-                updateCfg({ exportFormat: fmtVal });
-              }}
-            >
-              <option value="PNG">PNG</option>
-              <option value="SVG">SVG</option>
-              <option value="PDF">PDF</option>
-            </select>
-          </div>
-        </div>
-        <div className="iv-grid-2">
-          <label className="iv-check-row">
-            <input
-              type="checkbox"
-              checked={plotStyle.grid}
-              onChange={(e) => updatePlotStyle({ grid: e.target.checked })}
-            />
-            <span>Grade</span>
-          </label>
-          <label className="iv-check-row">
-            <input
-              type="checkbox"
-              checked={plotStyle.ticks_in}
-              onChange={(e) => updatePlotStyle({ ticks_in: e.target.checked })}
-            />
-            <span>Ticks int.</span>
-          </label>
-        </div>
+        <GlobalPlotStyleSection idPrefix="iv-plot" compact showTitle={false} />
         <div className="field">
           <label htmlFor="iv-leg">Legenda na figura</label>
           <select
@@ -578,6 +620,16 @@ export function IvInspectorView(_props: PluginViewProps) {
           <span>
             Exportar {plotStyle.format} ({plotStyle.dpi} DPI)
           </span>
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void handleBatchExport()}
+          disabled={datasets.length === 0}
+          title="Processar e exportar todas as séries visíveis em lote (não sobrescreve arquivos existentes)"
+        >
+          <FolderDown size={14} />
+          <span>Lote de Figuras ({plotStyle.format})</span>
         </button>
         <div className="iv-grid-2">
           <button type="button" className="btn" onClick={() => void handleCopyCsv()} disabled={datasets.length === 0}>

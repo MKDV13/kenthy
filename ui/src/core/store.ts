@@ -15,6 +15,7 @@ import type {
   PlotPresetId,
   PluginErrorRecord,
   PluginManifest,
+  PluginTaskOptions,
   RpcProgressParams,
   ThemeMode,
   WorkbenchToast,
@@ -158,6 +159,78 @@ function cloneProject(project: KthProject): KthProject {
   return JSON.parse(JSON.stringify(project)) as KthProject;
 }
 
+function getFileExtension(filename: string): string | null {
+  const base = filename.split(/[\\/]/).pop() ?? filename;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) {
+    return null;
+  }
+  return base.slice(dot).toLowerCase();
+}
+
+export function resolvePluginForFile(
+  filename: string,
+  plugins: PluginManifest[],
+  activeViewId: string,
+): PluginManifest | null {
+  const ext = getFileExtension(filename);
+  if (!ext) {
+    return null;
+  }
+  if (activeViewId !== "workbench") {
+    const active = plugins.find((p) => p.id === activeViewId);
+    if (
+      active?.capabilities.import &&
+      active.extensions.some((e) => e.toLowerCase() === ext)
+    ) {
+      return active;
+    }
+  }
+  return (
+    plugins.find(
+      (p) =>
+        p.capabilities.import &&
+        p.extensions.some((e) => e.toLowerCase() === ext),
+    ) ?? null
+  );
+}
+
+export function getActiveDatasetId(
+  project: KthProject,
+  pluginId?: string | null,
+): string | null {
+  const ids = new Set(project.datasets.map((d) => d.id));
+  if (pluginId) {
+    const pluginState = project.workspace_state[pluginId];
+    if (pluginState && typeof pluginState === "object") {
+      const candidate = (pluginState as Record<string, unknown>).activeDatasetId;
+      if (typeof candidate === "string" && ids.has(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  const globalCandidate = project.workspace_state.active_dataset_id;
+  if (typeof globalCandidate === "string" && ids.has(globalCandidate)) {
+    return globalCandidate;
+  }
+  if (pluginId) {
+    return project.datasets.find((d) => d.plugin_id === pluginId)?.id ?? null;
+  }
+  return null;
+}
+
+function confirmDiscardUnsavedChanges(isDirty: boolean, actionText: string): boolean {
+  if (!isDirty) {
+    return true;
+  }
+  if (typeof globalThis.confirm === "function") {
+    return globalThis.confirm(
+      `Existem alterações não salvas no projeto atual. Deseja descartá-las e ${actionText}?`,
+    );
+  }
+  return true;
+}
+
 let unlistenProgress: (() => void) | null = null;
 
 export interface WorkbenchState {
@@ -195,6 +268,9 @@ export interface WorkbenchState {
   applyProgressEvent: (event: RpcProgressParams) => void;
 
   updateProject: (updater: (draft: KthProject) => KthProject) => void;
+  selectDataset: (datasetId: string) => void;
+  renameDataset: (datasetId: string, newName: string) => void;
+  removeDataset: (datasetId: string) => void;
   applyPlotPreset: (preset: PlotPresetId) => void;
   updatePlotStyle: (patch: Partial<GlobalPlotStyle>) => void;
   undo: () => void;
@@ -205,6 +281,12 @@ export interface WorkbenchState {
   newProject: (name?: string) => void;
   openProject: () => Promise<void>;
   saveProject: (saveAs?: boolean) => Promise<void>;
+  invokePluginTask: <T extends Record<string, unknown> = Record<string, unknown>>(
+    pluginId: string,
+    action: string,
+    params?: Record<string, unknown>,
+    options?: PluginTaskOptions,
+  ) => Promise<T>;
   startDemoProgress: (steps?: number, stepDelayMs?: number) => Promise<void>;
   cancelTask: (requestId: string) => Promise<void>;
   openLogs: () => Promise<void>;
@@ -251,11 +333,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     ) {
       return;
     }
-    get().updateProject((draft) => ({
-      ...draft,
-      active_plugin: activePlugin,
+    set((state) => ({
+      activeViewId: viewId,
+      project: {
+        ...state.project,
+        active_plugin: activePlugin,
+      },
     }));
-    set({ activeViewId: viewId });
   },
 
   setPanelWidths(leftWidth, rightWidth) {
@@ -406,6 +490,105 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }));
   },
 
+  selectDataset(datasetId) {
+    const target = get().project.datasets.find((ds) => ds.id === datasetId);
+    if (!target) {
+      return;
+    }
+    set((state) => {
+      const existingPluginState = state.project.workspace_state[target.plugin_id];
+      const pluginStateObj =
+        existingPluginState && typeof existingPluginState === "object"
+          ? { ...(existingPluginState as Record<string, unknown>) }
+          : {};
+      return {
+        activeViewId: target.plugin_id,
+        project: {
+          ...state.project,
+          active_plugin: target.plugin_id,
+          workspace_state: {
+            ...state.project.workspace_state,
+            active_dataset_id: target.id,
+            [target.plugin_id]: {
+              ...pluginStateObj,
+              activeDatasetId: target.id,
+            },
+          },
+        },
+      };
+    });
+  },
+
+  renameDataset(datasetId, newName) {
+    const trimmed = newName.trim();
+    if (!trimmed) {
+      return;
+    }
+    const existing = get().project.datasets.find((ds) => ds.id === datasetId);
+    if (!existing || existing.name === trimmed) {
+      return;
+    }
+    const oldName = existing.name;
+    get().updateProject((draft) => {
+      const nextWorkspace = { ...draft.workspace_state };
+      const pluginState = nextWorkspace[existing.plugin_id];
+      if (pluginState && typeof pluginState === "object") {
+        const pluginObj = { ...(pluginState as Record<string, unknown>) };
+        const styles = pluginObj.seriesStyles;
+        if (styles && typeof styles === "object") {
+          const stylesMap = { ...(styles as Record<string, Record<string, unknown>>) };
+          const dsStyle = stylesMap[datasetId];
+          if (dsStyle && dsStyle.label === oldName) {
+            stylesMap[datasetId] = { ...dsStyle, label: trimmed };
+            pluginObj.seriesStyles = stylesMap;
+            nextWorkspace[existing.plugin_id] = pluginObj;
+          }
+        }
+      }
+      return {
+        ...draft,
+        datasets: draft.datasets.map((ds) =>
+          ds.id === datasetId ? { ...ds, name: trimmed } : ds,
+        ),
+        workspace_state: nextWorkspace,
+      };
+    });
+  },
+
+  removeDataset(datasetId) {
+    const existing = get().project.datasets.find((ds) => ds.id === datasetId);
+    if (!existing) {
+      return;
+    }
+    get().updateProject((draft) => {
+      const remaining = draft.datasets.filter((ds) => ds.id !== datasetId);
+      const nextSamePlugin = remaining.find((ds) => ds.plugin_id === existing.plugin_id);
+      const nextWorkspace: Record<string, unknown> = { ...draft.workspace_state };
+      if (nextWorkspace.active_dataset_id === datasetId) {
+        nextWorkspace.active_dataset_id = nextSamePlugin?.id ?? remaining[0]?.id ?? null;
+      }
+      const pluginState = nextWorkspace[existing.plugin_id];
+      if (pluginState && typeof pluginState === "object") {
+        const pluginObj = { ...(pluginState as Record<string, unknown>) };
+        if (pluginObj.activeDatasetId === datasetId) {
+          pluginObj.activeDatasetId = nextSamePlugin?.id ?? null;
+        }
+        const styles = pluginObj.seriesStyles;
+        if (styles && typeof styles === "object" && datasetId in styles) {
+          const stylesCopy = { ...(styles as Record<string, unknown>) };
+          delete stylesCopy[datasetId];
+          pluginObj.seriesStyles = stylesCopy;
+        }
+        nextWorkspace[existing.plugin_id] = pluginObj;
+      }
+      return {
+        ...draft,
+        datasets: remaining,
+        workspace_state: nextWorkspace,
+      };
+    });
+  },
+
   applyPlotPreset(preset) {
     const base = PLOT_STYLE_PRESETS[preset];
     get().updateProject((draft) => ({
@@ -462,6 +645,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   newProject(name = "Novo Projeto") {
+    if (!confirmDiscardUnsavedChanges(get().isDirty, "criar um novo projeto")) {
+      return;
+    }
     set({
       project: createEmptyProject(name),
       projectPath: null,
@@ -474,6 +660,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   async openProject() {
+    if (!confirmDiscardUnsavedChanges(get().isDirty, "abrir outro projeto")) {
+      return;
+    }
     const bridge = getBridge();
     try {
       const selected = await bridge.pickOpenProjectPath();
@@ -533,6 +722,46 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().pushToast("success", `Projeto salvo em ${targetPath}`);
     } catch (error) {
       get().pushToast("error", `Erro ao salvar projeto .kenthy: ${formatWorkbenchError(error)}`);
+    }
+  },
+
+  async invokePluginTask<T extends Record<string, unknown> = Record<string, unknown>>(
+    pluginId: string,
+    action: string,
+    params: Record<string, unknown> = {},
+    options: PluginTaskOptions = {},
+  ): Promise<T> {
+    const bridge = getBridge();
+    const requestId = makeId(`${pluginId}-${action}`);
+    const task: ActiveTask = {
+      requestId,
+      label: options.label ?? `${pluginId}.${action}`,
+      percent: 0,
+      message: options.initialMessage ?? `Executando ${pluginId}.${action}...`,
+      stage: "init",
+      cancelling: false,
+      startedAtMs: Date.now(),
+    };
+
+    set((state) => ({
+      tasks: { ...state.tasks, [requestId]: task },
+    }));
+
+    try {
+      const result = await bridge.invokePlugin(
+        pluginId,
+        action,
+        params,
+        requestId,
+        options.timeoutMs,
+      );
+      return result as T;
+    } finally {
+      set((state) => {
+        const remaining = { ...state.tasks };
+        delete remaining[requestId];
+        return { tasks: remaining };
+      });
     }
   },
 

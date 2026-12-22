@@ -51,7 +51,7 @@ export function WorkbenchViewport() {
       <div className="viewport-scroll">
         <section className="hero-card">
           <div>
-            <h1 className="hero-title">Kenthy Workbench — Fase 0</h1>
+            <h1 className="hero-title">Kenthy Workbench</h1>
             <p className="hero-subtitle">
               Fundação desktop políglota para Ciência de Materiais: Tauri v2 (Rust),
               React/TypeScript e sidecar Python isolado.
@@ -196,7 +196,7 @@ export function WorkbenchViewport() {
 
           {plugins.length === 0 ? (
             <div className="empty-hint" style={{ textAlign: "left", padding: 0 }}>
-              Nenhum plugin de técnica ativo na Fase 0. O molde documentado em{" "}
+              Nenhum plugin científico carregado no momento. O molde documentado em{" "}
               <code className="mono">engine/plugins/_template/</code> é ignorado em runtime por
               iniciar com <code className="mono">_</code>.
             </div>

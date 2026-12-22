@@ -5,18 +5,22 @@ Exposes ``handle_action(action, params, emit_progress, cancel_event)`` covering:
 - ``analyze_linear``
 - ``analyze_opv``
 - ``export_figure``
+- ``batch_process``
 """
 
 from __future__ import annotations
 
 import base64
+import importlib
 import logging
 import math
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from engine.core.batch import run_batch
 from engine.protocol import CancelledError, ErrorCode, RpcError
 
 logger = logging.getLogger("kenthy.plugins.iv_dc")
@@ -24,14 +28,30 @@ ProgressEmitter = Callable[[float, str, str | None], None]
 
 
 def prepare_action(action: str) -> None:
-    """Load parser dependencies on the RPC reader thread before worker dispatch."""
+    """Load heavy dependencies on the RPC reader thread before worker dispatch."""
     if action == "parse_files":
+        from engine.plugins.iv_dc.parser import prepare_parse_dependencies  # noqa: PLC0415
+
+        prepare_parse_dependencies()
+    elif action == "analyze_linear":
+        from engine.plugins.iv_dc.parser import prepare_parse_dependencies  # noqa: PLC0415
+
+        prepare_parse_dependencies()
+        importlib.import_module("scipy.signal")
+    elif action == "analyze_opv":
         from engine.plugins.iv_dc.parser import prepare_parse_dependencies  # noqa: PLC0415
 
         prepare_parse_dependencies()
     elif action == "export_figure":
         from engine.plugins.iv_dc.plotting import prepare_plotting_dependencies  # noqa: PLC0415
 
+        prepare_plotting_dependencies()
+    elif action == "batch_process":
+        from engine.plugins.iv_dc.parser import prepare_parse_dependencies  # noqa: PLC0415
+        from engine.plugins.iv_dc.plotting import prepare_plotting_dependencies  # noqa: PLC0415
+
+        prepare_parse_dependencies()
+        importlib.import_module("scipy.signal")
         prepare_plotting_dependencies()
 
 
@@ -331,6 +351,9 @@ def _handle_export_figure(
         not isinstance(output_path, str) or not output_path.strip()
     ):
         raise RpcError(ErrorCode.INVALID_PARAMS, "output_path deve ser um caminho de arquivo válido.")
+    overwrite_raw = params.get("overwrite", True)
+    if not isinstance(overwrite_raw, bool):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "Campo 'overwrite' deve ser booleano.")
     try:
         result = render_iv_figure(
             series_list,
@@ -341,12 +364,299 @@ def _handle_export_figure(
             plot_style=plot_style_raw,
             output_path=params.get("output_path"),
             return_base64=bool(params.get("return_base64", False)),
+            overwrite=overwrite_raw,
         )
     except (ValueError, OSError) as exc:
         raise RpcError(ErrorCode.PLUGIN_ERROR, f"Falha ao exportar figura: {exc}") from exc
 
     emit_progress(100.0, "Figura exportada com sucesso.", "done")
     return result
+
+
+def _batch_item_label(item: Any, idx: int) -> str:
+    if isinstance(item, dict):
+        for key in ("name", "label", "filename"):
+            val = item.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        path_val = item.get("path")
+        if isinstance(path_val, str) and path_val.strip():
+            return Path(path_val).name
+    return f"curva_{idx + 1}"
+
+
+def _build_parse_options(opts_raw: dict[str, Any]) -> Any:
+    from engine.plugins.iv_dc.parser import ParseOptions  # noqa: PLC0415
+
+    return ParseOptions(
+        sep=str(opts_raw.get("sep", "auto")),
+        decimal=str(opts_raw.get("decimal", "auto")),
+        encoding=str(opts_raw.get("encoding", "auto")),
+        skip_extra=int(opts_raw.get("skip_extra", 0)),
+        col_v=opts_raw.get("col_v"),
+        col_i=opts_raw.get("col_i"),
+        col_t=opts_raw.get("col_t"),
+        voltage_scale_override=_optional_float(
+            opts_raw.get("voltage_scale_override"), "voltage_scale_override"
+        ),
+        current_scale_override=_optional_float(
+            opts_raw.get("current_scale_override"), "current_scale_override"
+        ),
+        convert_header_units=bool(opts_raw.get("convert_header_units", True)),
+        sheet_name=opts_raw.get("sheet_name"),
+    )
+
+
+def _extract_dataset_vectors(dataset: dict[str, Any]) -> dict[str, Any]:
+    series_raw = dataset.get("series")
+    if not isinstance(series_raw, list):
+        raise ValueError("Dataset inválido: campo 'series' ausente.")
+    by_name = {
+        str(s.get("name")): s.get("values")
+        for s in series_raw
+        if isinstance(s, dict) and s.get("name") is not None
+    }
+    voltage = _require_float_list(by_name.get("voltage"), "voltage")
+    current = _require_float_list(by_name.get("current"), "current")
+    if len(voltage) != len(current):
+        raise ValueError("'voltage' e 'current' devem ter o mesmo tamanho.")
+    sweep_raw = by_name.get("sweep_sign")
+    sweep_sign = _require_float_list(sweep_raw, "sweep_sign") if sweep_raw is not None else None
+    outlier_mask = _optional_bool_list(dataset.get("outlier_mask"), len(voltage))
+    meta = dataset.get("metadata") if isinstance(dataset.get("metadata"), dict) else {}
+    return {
+        "voltage": voltage,
+        "current": current,
+        "sweep_sign": sweep_sign,
+        "outlier_mask": outlier_mask,
+        "input_is_j": bool(meta.get("input_is_current_density", False)),
+        "input_j_unit": str(meta.get("input_j_unit", "mA/cm²")),
+        "dataset_id": dataset.get("id"),
+    }
+
+
+def _resolve_batch_item(
+    item: Any,
+    idx: int,
+    parse_options: Any,
+) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise ValueError("Entrada inválida no lote: esperado objeto JSON.")
+    label = _batch_item_label(item, idx)
+
+    has_file = any(
+        item.get(key) is not None for key in ("content_base64", "content_text", "path")
+    )
+    if has_file:
+        from engine.plugins.iv_dc.parser import parse_iv_bytes  # noqa: PLC0415
+
+        if item.get("content_base64") is not None:
+            content = base64.b64decode(str(item["content_base64"]), validate=True)
+        elif item.get("content_text") is not None:
+            content = str(item["content_text"]).encode("utf-8")
+        else:
+            path_obj = Path(str(item["path"]))
+            label = str(item.get("name") or item.get("label") or path_obj.name)
+            content = path_obj.read_bytes()
+
+        dataset = parse_iv_bytes(content, filename=label, options=parse_options)
+        resolved = _extract_dataset_vectors(dataset)
+        resolved["label"] = str(dataset.get("name") or label)
+        resolved["dataset"] = dataset
+        return resolved
+
+    if isinstance(item.get("series"), list):
+        resolved = _extract_dataset_vectors(item)
+        resolved["label"] = label
+        resolved["dataset"] = None
+        return resolved
+
+    voltage = _require_float_list(item.get("voltage"), "voltage")
+    current = _require_float_list(item.get("current"), "current")
+    if len(voltage) != len(current):
+        raise ValueError("'voltage' e 'current' devem ter o mesmo tamanho.")
+    sweep_raw = item.get("sweep_sign")
+    sweep_sign = _require_float_list(sweep_raw, "sweep_sign") if sweep_raw is not None else None
+    outlier_mask = _optional_bool_list(item.get("outlier_mask"), len(voltage))
+    return {
+        "label": label,
+        "dataset_id": item.get("id") or item.get("dataset_id"),
+        "dataset": None,
+        "voltage": voltage,
+        "current": current,
+        "sweep_sign": sweep_sign,
+        "outlier_mask": outlier_mask,
+        "input_is_j": bool(item.get("input_is_j", False)),
+        "input_j_unit": str(item.get("input_j_unit", "mA/cm²")),
+        "color": item.get("color"),
+    }
+
+
+def _safe_export_stem(label: str, idx: int) -> str:
+    stem = Path(label).stem if "." in label else label
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._")
+    return cleaned or f"curva_{idx + 1}"
+
+
+def _handle_batch_process(
+    params: dict[str, Any],
+    emit_progress: ProgressEmitter,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    raw_items: Any = None
+    for key in ("items", "files", "datasets"):
+        if key in params:
+            raw_items = params.get(key)
+            break
+    if not isinstance(raw_items, list) or not raw_items:
+        raise RpcError(
+            ErrorCode.INVALID_PARAMS,
+            "Campo 'items' (ou 'files'/'datasets') deve ser uma lista não vazia.",
+        )
+
+    raw_mode = params.get("mode", params.get("analysis_mode", "linear"))
+    mode_norm = str(raw_mode).strip().lower()
+    if mode_norm == "ohmic":
+        mode_norm = "linear"
+    if mode_norm not in {"linear", "opv", "both"}:
+        raise RpcError(
+            ErrorCode.INVALID_PARAMS,
+            "Campo 'mode' deve ser 'linear', 'opv' ou 'both'.",
+        )
+
+    overwrite_raw = params.get("overwrite", False)
+    if not isinstance(overwrite_raw, bool):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "Campo 'overwrite' deve ser booleano.")
+
+    export_dir_raw = params.get("export_dir")
+    export_dir_path: Path | None = None
+    if export_dir_raw is not None:
+        if not isinstance(export_dir_raw, str) or not export_dir_raw.strip():
+            raise RpcError(ErrorCode.INVALID_PARAMS, "Campo 'export_dir' deve ser um diretório válido.")
+        export_dir_path = Path(export_dir_raw)
+        if not export_dir_path.is_dir():
+            raise RpcError(
+                ErrorCode.INVALID_PARAMS,
+                f"Diretório de exportação não existe: {export_dir_path}",
+            )
+
+    fmt_raw = params.get("format")
+    if fmt_raw is not None and (
+        not isinstance(fmt_raw, str) or fmt_raw.strip().upper() not in {"PNG", "SVG", "PDF"}
+    ):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "Formato deve ser PNG, SVG ou PDF.")
+    dpi_raw = params.get("dpi")
+    if dpi_raw is not None and (
+        isinstance(dpi_raw, bool) or not isinstance(dpi_raw, int) or dpi_raw not in {150, 300, 600}
+    ):
+        raise RpcError(ErrorCode.INVALID_PARAMS, "DPI deve ser 150, 300 ou 600.")
+
+    from engine.core.style import normalize_plot_style  # noqa: PLC0415
+
+    plot_style_raw = params.get("plot_style") if isinstance(params.get("plot_style"), dict) else None
+    merged_style = dict(plot_style_raw or {})
+    if fmt_raw is not None:
+        merged_style["format"] = fmt_raw.strip().upper()
+    if dpi_raw is not None:
+        merged_style["dpi"] = dpi_raw
+    normalized_style = normalize_plot_style(merged_style)
+    ext = str(normalized_style["format"]).lower()
+
+    default_fig_mode = "opv_combined" if mode_norm == "opv" else "linear"
+    figure_mode = str(params.get("figure_mode", default_fig_mode))
+    parse_opts_raw = (
+        params.get("parse_options")
+        if isinstance(params.get("parse_options"), dict)
+        else (params.get("options") if isinstance(params.get("options"), dict) else {})
+    )
+    analysis_opts = (
+        params.get("analysis_options") if isinstance(params.get("analysis_options"), dict) else {}
+    )
+    figure_opts = (
+        params.get("figure_options") if isinstance(params.get("figure_options"), dict) else {}
+    )
+    parse_options = _build_parse_options(parse_opts_raw)
+
+    def _noop_progress(_pct: float, _msg: str, _stage: str | None = None) -> None:
+        return None
+
+    def _process_one(item: Any, idx: int) -> dict[str, Any]:
+        resolved = _resolve_batch_item(item, idx, parse_options)
+        common_params: dict[str, Any] = {
+            **analysis_opts,
+            "voltage": resolved["voltage"],
+            "current": resolved["current"],
+            "sweep_sign": resolved["sweep_sign"],
+            "outlier_mask": resolved["outlier_mask"],
+            "input_is_j": resolved["input_is_j"],
+            "input_j_unit": resolved["input_j_unit"],
+        }
+
+        linear_res: dict[str, Any] | None = None
+        opv_res: dict[str, Any] | None = None
+        if mode_norm in {"linear", "both"}:
+            linear_res = _handle_analyze_linear(common_params, _noop_progress, cancel_event)
+        if mode_norm in {"opv", "both"}:
+            opv_res = _handle_analyze_opv(common_params, _noop_progress, cancel_event)
+
+        fig_res: dict[str, Any] | None = None
+        if export_dir_path is not None:
+            from engine.plugins.iv_dc.plotting import render_iv_figure  # noqa: PLC0415
+
+            safe_stem = _safe_export_stem(resolved["label"], idx)
+            target_path = export_dir_path / f"{safe_stem}.{ext}"
+            series_entry: dict[str, Any] = {
+                "label": resolved["label"],
+                "voltage": resolved["voltage"],
+                "current": resolved["current"],
+                "sweep_sign": resolved["sweep_sign"],
+                "outlier_mask": resolved["outlier_mask"],
+                "input_is_j": resolved["input_is_j"],
+                "input_j_unit": resolved["input_j_unit"],
+            }
+            if resolved.get("color"):
+                series_entry["color"] = resolved["color"]
+            fig_res = render_iv_figure(
+                [series_entry],
+                mode=figure_mode,
+                fmt=fmt_raw,
+                dpi=dpi_raw,
+                options=figure_opts,
+                plot_style=normalized_style,
+                output_path=target_path,
+                return_base64=False,
+                overwrite=overwrite_raw,
+            )
+
+        out: dict[str, Any] = {
+            "name": resolved["label"],
+            "dataset_id": resolved["dataset_id"],
+        }
+        if resolved["dataset"] is not None:
+            out["dataset"] = resolved["dataset"]
+        if linear_res is not None:
+            out["linear"] = linear_res
+        if opv_res is not None:
+            out["opv"] = opv_res
+        if fig_res is not None:
+            out["figure"] = fig_res
+        return out
+
+    batch_result = run_batch(
+        raw_items,
+        _process_one,
+        emit_progress=emit_progress,
+        cancel_event=cancel_event,
+        item_label=_batch_item_label,
+        stage="batch",
+        init_message=f"Iniciando lote I×V ({len(raw_items)} item(ns))...",
+        cancel_message="Processamento em lote I×V cancelado.",
+    )
+    return {
+        **batch_result,
+        "mode": mode_norm,
+        "export_dir": str(export_dir_path) if export_dir_path is not None else None,
+    }
 
 
 def handle_action(
@@ -364,6 +674,8 @@ def handle_action(
         raw = _handle_analyze_opv(params, emit_progress, cancel_event)
     elif action == "export_figure":
         raw = _handle_export_figure(params, emit_progress, cancel_event)
+    elif action == "batch_process":
+        raw = _handle_batch_process(params, emit_progress, cancel_event)
     else:
         raise RpcError(ErrorCode.METHOD_NOT_FOUND, f"Ação desconhecida em 'iv_dc': '{action}'.")
     return _sanitize_json_numbers(raw)

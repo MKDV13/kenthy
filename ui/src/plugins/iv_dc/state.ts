@@ -1,24 +1,24 @@
 import { create } from "zustand";
-import type { KthProject, ScientificDataset } from "../../core/types";
+import { PLOT_PALETTES } from "../../core/store";
+import type { KthProject, PlotPaletteId, ScientificDataset } from "../../core/types";
 import type {
   ExtractedIvSeries,
   IvCurrentUnit,
   IvLinearAnalysisResponse,
   IvOpvAnalysisResponse,
   IvPluginConfig,
-  IvSeriesStyle,
+  ResolvedIvSeriesStyle,
   IvVoltageUnit,
 } from "./types";
 
-export const IV_PALETTE = [
-  "#38bdf8",
-  "#f97316",
-  "#10b981",
-  "#e879f9",
-  "#eab308",
-  "#fb7185",
-  "#60a5fa",
-  "#a78bfa",
+export const IV_PALETTE: readonly string[] = [
+  "#0072B2",
+  "#D55E00",
+  "#009E73",
+  "#CC79A7",
+  "#E69F00",
+  "#56B4E9",
+  "#333333",
 ];
 
 export const VOLTAGE_UNIT_SCALE: Record<IvVoltageUnit, number> = {
@@ -51,8 +51,6 @@ export const DEFAULT_IV_CONFIG: IvPluginConfig = {
   thicknessCm: null,
   v0Rectification: 1.0,
   didvSmoothWindow: 0,
-  exportDpi: 300,
-  exportFormat: "PNG",
   legendLoc: "best",
   seriesStyles: {},
 };
@@ -62,9 +60,12 @@ export function getIvConfig(project: KthProject): IvPluginConfig {
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_IV_CONFIG, seriesStyles: {} };
   }
+  const legacyCleaned = { ...(raw as Record<string, unknown>) };
+  delete legacyCleaned.exportDpi;
+  delete legacyCleaned.exportFormat;
   const merged = {
     ...DEFAULT_IV_CONFIG,
-    ...(raw as Partial<IvPluginConfig>),
+    ...(legacyCleaned as Partial<IvPluginConfig>),
   };
   return {
     ...merged,
@@ -100,10 +101,12 @@ export function getSeriesStyle(
   config: IvPluginConfig,
   dataset: ScientificDataset,
   index: number,
-): IvSeriesStyle {
+  paletteId: PlotPaletteId = "okabe_ito",
+): ResolvedIvSeriesStyle {
+  const palette = PLOT_PALETTES[paletteId] ?? PLOT_PALETTES.okabe_ito;
   const existing = config.seriesStyles[dataset.id];
   return {
-    color: existing?.color || IV_PALETTE[index % IV_PALETTE.length]!,
+    color: existing?.color || palette[index % palette.length]!,
     visible: existing?.visible ?? true,
     label: existing?.label || dataset.name,
   };
@@ -234,6 +237,8 @@ export interface IvRuntimeState {
     linearResults: Record<string, IvLinearAnalysisResponse>,
     opvResults: Record<string, IvOpvAnalysisResponse>,
   ) => void;
+  setLinearResults: (linearResults: Record<string, IvLinearAnalysisResponse>) => void;
+  setOpvResults: (opvResults: Record<string, IvOpvAnalysisResponse>) => void;
   setAnalyzing: (analyzing: boolean) => void;
   setError: (error: string | null) => void;
   reset: () => void;
@@ -245,6 +250,8 @@ export const useIvRuntimeStore = create<IvRuntimeState>((set) => ({
   analyzing: false,
   error: null,
   setResults: (linearResults, opvResults) => set({ linearResults, opvResults, error: null }),
+  setLinearResults: (linearResults) => set({ linearResults, error: null }),
+  setOpvResults: (opvResults) => set({ opvResults, error: null }),
   setAnalyzing: (analyzing) => set({ analyzing }),
   setError: (error) => set({ error }),
   reset: () => set({ linearResults: {}, opvResults: {}, analyzing: false, error: null }),
