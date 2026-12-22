@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import type { PluginManifest } from "../core/types";
 import { ivDcPlugin } from "./iv_dc";
+import { uvVisPlugin } from "./uv_vis";
 
 export interface PluginViewProps {
   manifest: PluginManifest;
@@ -55,3 +56,4 @@ export class UiPluginRegistry {
 
 export const uiPluginRegistry = new UiPluginRegistry();
 uiPluginRegistry.register(ivDcPlugin);
+uiPluginRegistry.register(uvVisPlugin);
