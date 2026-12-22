@@ -92,9 +92,21 @@ class PluginRegistry:
         plugins_dir: Path | None = None,
         schema_path: Path | None = None,
     ) -> None:
-        self.plugins_dir = Path(plugins_dir) if plugins_dir is not None else DEFAULT_PLUGINS_DIR
+        self.plugins_dir = (
+            Path(plugins_dir)
+            if plugins_dir is not None
+            else _resolve_runtime_resource(
+                Path("engine") / "plugins",
+                _REPO_ROOT / "engine" / "plugins",
+            )
+        )
         self.schema_path = (
-            Path(schema_path) if schema_path is not None else DEFAULT_PLUGIN_SCHEMA_PATH
+            Path(schema_path)
+            if schema_path is not None
+            else _resolve_runtime_resource(
+                Path("schemas") / "plugin.schema.json",
+                _REPO_ROOT / "schemas" / "plugin.schema.json",
+            )
         )
         self._validator = _load_manifest_validator(self.schema_path)
         self._plugins: dict[str, LoadedPlugin] = {}

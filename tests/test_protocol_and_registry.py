@@ -192,3 +192,35 @@ def test_runtime_resources_prefer_pyinstaller_bundle_then_dev_fallback(
     monkeypatch.setattr(sys, "frozen", False)
     monkeypatch.setattr(registry, "_REPO_ROOT", dev_root)
     assert registry._resolve_runtime_resource(relative_schema, dev_schema) == dev_schema
+
+
+def test_registry_discovers_plugins_from_pyinstaller_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle_root = tmp_path / "bundle"
+    plugins_dir = bundle_root / "engine" / "plugins"
+    plugins_dir.mkdir(parents=True)
+    schema_path = bundle_root / "schemas" / "plugin.schema.json"
+    schema_path.parent.mkdir(parents=True)
+    schema_path.write_bytes(
+        (Path(__file__).resolve().parent.parent / "schemas" / "plugin.schema.json").read_bytes()
+    )
+    _write_plugin(
+        plugins_dir,
+        "bundled_plugin",
+        plugin_code="def handle_action(a, p, e, c):\n    return {'ok': True}\n",
+    )
+    _write_plugin(
+        plugins_dir,
+        "_template",
+        plugin_code="def handle_action(a, p, e, c):\n    return {'ignored': True}\n",
+    )
+
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle_root), raising=False)
+    plugin_registry = PluginRegistry()
+    plugin_registry.discover()
+
+    assert [manifest["id"] for manifest in plugin_registry.list_manifests()] == [
+        "bundled_plugin"
+    ]
+    assert plugin_registry.list_errors() == []

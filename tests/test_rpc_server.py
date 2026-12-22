@@ -9,11 +9,26 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from jsonschema import Draft202012Validator
+
+from engine.rpc_server import _resolve_resource_override
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RPC_SCHEMA = json.loads((REPO_ROOT / "schemas" / "rpc.schema.json").read_text(encoding="utf-8"))
 RPC_VALIDATOR = Draft202012Validator(RPC_SCHEMA)
+
+
+def test_missing_frozen_resource_override_falls_back_to_embedded_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    assert _resolve_resource_override(missing, "plugins directory") is None
+
+    missing.mkdir()
+    assert _resolve_resource_override(missing, "plugins directory") == missing
 
 
 def _spawn_server(data_dir: Path, plugins_dir: Path | None = None) -> subprocess.Popen[str]:
