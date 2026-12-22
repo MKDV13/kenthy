@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { PluginManifest } from "../core/types";
+import { eisPlugin } from "./eis";
 import { ivDcPlugin } from "./iv_dc";
 import { iTimePlugin } from "./i_t";
 import { uvVisPlugin } from "./uv_vis";
@@ -59,3 +60,4 @@ export const uiPluginRegistry = new UiPluginRegistry();
 uiPluginRegistry.register(ivDcPlugin);
 uiPluginRegistry.register(uvVisPlugin);
 uiPluginRegistry.register(iTimePlugin);
+uiPluginRegistry.register(eisPlugin);
