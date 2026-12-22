@@ -4,20 +4,34 @@
   "version": "1.0.0",
   "icon": "activity",
   "order": 30,
-  "description": "Importação, análise de degraus e transientes de corrente, ajustes de decaimento Cottrell/exponencial e exportação de séries temporais.",
-  "extensions": [".csv", ".txt", ".dat", ".asc"],
+  "description": "Importação, análise de degraus e transientes de corrente, ajustes de decaimento Cottrell/exponencial, fotorresposta, ciclos de sensor e exportação de séries temporais.",
+  "extensions": [".csv", ".txt", ".dat", ".asc", ".tsv", ".xls"],
   "actions": [
     {
       "name": "parse_files",
       "label": "Importar séries i(t)",
-      "description": "Lê colunas de tempo e corrente e converte os dados para segundos e ampères.",
+      "description": "Lê colunas de tempo, corrente e tensão opcional em texto ou .xls e converte para s, A e V.",
       "supports_progress": true,
       "supports_cancel": true
     },
     {
       "name": "analyze_time_series",
       "label": "Analisar série i(t)",
-      "description": "Detecta degraus e transientes, ajusta decaimentos aplicáveis e calcula métricas e carga.",
+      "description": "Detecta degraus, patamar ativo, pico inicial, transientes, estabilidade, deriva linear e dI/dt.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "analyze_photoresponse",
+      "label": "Analisar fotorresposta i(t)",
+      "description": "Calcula fotocorrente, razão ON/OFF, responsividade, EQE, detectividade e tempos de subida/descida.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "analyze_sensor_cycles",
+      "label": "Analisar ciclos de sensor i(t)",
+      "description": "Segmenta ciclos ON/OFF com histerese e calcula resposta, tempos, recuperação, repetibilidade e deriva.",
       "supports_progress": true,
       "supports_cancel": true
     },
