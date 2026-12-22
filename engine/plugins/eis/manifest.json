@@ -4,20 +4,34 @@
   "version": "1.0.0",
   "icon": "activity",
   "order": 40,
-  "description": "Importação, análise e visualização de espectroscopia de impedância eletroquímica em Nyquist e Bode.",
-  "extensions": [".csv", ".txt", ".dat", ".tsv", ".xls", ".asc"],
+  "description": "Importação, análise, validação Kramers-Kronig, ajuste EEC/CNLS e visualização de espectroscopia de impedância eletroquímica em Nyquist e Bode.",
+  "extensions": [".csv", ".txt", ".dat", ".tsv", ".xls", ".asc", ".z"],
   "actions": [
     {
       "name": "parse_files",
       "label": "Importar espectros EIS",
-      "description": "Lê tabelas de frequência, impedância real e imaginária e normaliza unidades para Hz, Ω e graus.",
+      "description": "Lê tabelas de frequência, impedância real e imaginária (incluindo .z ZPlot e .xls) e normaliza unidades para Hz, Ω e graus.",
       "supports_progress": true,
       "supports_cancel": true
     },
     {
       "name": "analyze_spectrum",
       "label": "Analisar espectro EIS",
-      "description": "Normaliza espectros e calcula módulo, fase e métricas básicas de impedância.",
+      "description": "Normaliza espectros e calcula módulo, fase, grandezas derivadas (Y, C', C'', tan δ) e diagnóstico de qualidade.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "validate_kk",
+      "label": "Validar Kramers-Kronig",
+      "description": "Validação linear Kramers-Kronig (cadeia Voigt com critério µ de Schönleber) e resíduos relativos.",
+      "supports_progress": true,
+      "supports_cancel": true
+    },
+    {
+      "name": "fit_eec",
+      "label": "Ajustar circuito equivalente",
+      "description": "Ajuste CNLS de circuitos equivalentes (Randles C, Randles CPE, dois arcos CPE) com incertezas SVD, C_eff e f_c.",
       "supports_progress": true,
       "supports_cancel": true
     },
@@ -39,7 +53,7 @@
   "capabilities": {
     "import": true,
     "export": true,
-    "fit": false,
+    "fit": true,
     "batch": true,
     "streaming": true
   }

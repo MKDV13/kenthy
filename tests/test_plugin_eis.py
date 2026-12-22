@@ -309,3 +309,382 @@ def test_parser_handles_text_xls_and_binary_xls_and_surfaces_error(
     assert exc.value.code == -32000
     assert "Nenhum espectro EIS pôde ser lido." in exc.value.message
     assert "broken.csv" in exc.value.message
+
+
+def test_eis_manifest_schema_and_capabilities() -> None:
+    plugin_schema = json.loads(
+        (REPO_ROOT / "schemas" / "plugin.schema.json").read_text(encoding="utf-8")
+    )
+    manifest = json.loads(
+        (REPO_ROOT / "engine" / "plugins" / "eis" / "manifest.json").read_text(encoding="utf-8")
+    )
+    Draft202012Validator(plugin_schema).validate(manifest)
+    assert manifest["capabilities"]["fit"] is True
+    assert ".z" in manifest["extensions"]
+    action_names = {action["name"] for action in manifest["actions"]}
+    assert {"validate_kk", "fit_eec"}.issubset(action_names)
+
+
+def test_parser_teraohm_scale_and_zplot_files() -> None:
+    tera_csv = (
+        "Freq (Hz),Z' (TΩ),Z'' (TOhm)\n"
+        "0.1,2.0,-0.5\n"
+        "1.0,1.0,-0.25\n"
+        "10.0,0.5,-0.1\n"
+    ).encode("utf-8")
+    ds_tera = parse_eis_bytes(tera_csv, "insulator.csv")
+    s_tera = {item["name"]: item["values"] for item in ds_tera["series"]}
+    assert s_tera["z_real"] == pytest.approx([2.0e12, 1.0e12, 0.5e12])
+    assert s_tera["z_imag"] == pytest.approx([-0.5e12, -0.25e12, -0.1e12])
+    assert ds_tera["metadata"]["source_z_real_unit"] == "TΩ"
+    assert ds_tera["metadata"]["source_z_imag_unit"] == "TΩ"
+
+    zplot_with_header = (
+        '"ZPLOT2 ASCII"\n'
+        '"Comment: cell"\n'
+        '"End Comments"\n'
+        "Freq(Hz), Ampl, Bias, Time(Sec), Z'(a), Z''(b), GD, Err, Range\n"
+        "1000, 0.01, 0, 1.0, 10.0, -2.0, 0, 0, 1\n"
+        "100, 0.01, 0, 2.0, 15.0, -5.0, 0, 0, 1\n"
+        "10, 0.01, 0, 3.0, 30.0, -8.0, 0, 0, 1\n"
+    ).encode("utf-8")
+    ds_z_hdr = parse_eis_bytes(zplot_with_header, "cell.z")
+    s_z_hdr = {item["name"]: item["values"] for item in ds_z_hdr["series"]}
+    assert s_z_hdr["frequency"] == pytest.approx([10.0, 100.0, 1000.0])
+    assert s_z_hdr["z_real"] == pytest.approx([30.0, 15.0, 10.0])
+    assert s_z_hdr["z_imag"] == pytest.approx([-8.0, -5.0, -2.0])
+    assert ds_z_hdr["metadata"]["column_detection"] == "header"
+
+    zplot_no_header = (
+        '"ZPLOT2 ASCII"\n'
+        '"End Comments"\n'
+        "1000, 0.01, 0, 1.0, 10.0, -2.0\n"
+        "100, 0.01, 0, 2.0, 15.0, -5.0\n"
+        "10, 0.01, 0, 3.0, 30.0, -8.0\n"
+    ).encode("utf-8")
+    ds_z_pos = parse_eis_bytes(zplot_no_header, "raw_zplot.z")
+    s_z_pos = {item["name"]: item["values"] for item in ds_z_pos["series"]}
+    assert s_z_pos["frequency"] == pytest.approx([10.0, 100.0, 1000.0])
+    assert s_z_pos["z_real"] == pytest.approx([30.0, 15.0, 10.0])
+    assert s_z_pos["z_imag"] == pytest.approx([-8.0, -5.0, -2.0])
+    assert ds_z_pos["metadata"]["column_detection"] == "zplot_positional"
+    assert ds_z_pos["metadata"]["warnings"]
+
+
+def test_parser_capacitive_sign_heuristic_and_inductive_guard() -> None:
+    import numpy as np
+
+    freqs = np.geomspace(1.0, 1e4, 15)
+    omega = 2.0 * np.pi * freqs
+    z_cap = 10.0 + 100.0 / (1.0 + 1j * omega * 100.0 * 1e-4)
+    cap_lines = ["Freq (Hz),Z' (Ohm),Z'' (Ohm)"]
+    for f_v, z_v in zip(freqs, z_cap, strict=True):
+        # Stored as -Z'' > 0 without minus sign in header
+        cap_lines.append(f"{f_v:.6g},{z_v.real:.6g},{-z_v.imag:.6g}")
+    cap_bytes = ("\n".join(cap_lines) + "\n").encode("utf-8")
+
+    ds_inv = parse_eis_bytes(cap_bytes, "cap_pos.csv", auto_invert_capacitive_imag=True)
+    s_inv = {item["name"]: item["values"] for item in ds_inv["series"]}
+    assert all(v < 0.0 for v in s_inv["z_imag"])
+    assert ds_inv["metadata"]["imag_sign_inverted"] is True
+    assert ds_inv["metadata"]["imag_sign_inversion_source"] == "capacitive_heuristic"
+    assert ds_inv["metadata"]["warnings"]
+
+    ds_no_inv = parse_eis_bytes(cap_bytes, "cap_pos.csv", auto_invert_capacitive_imag=False)
+    s_no_inv = {item["name"]: item["values"] for item in ds_no_inv["series"]}
+    assert all(v > 0.0 for v in s_no_inv["z_imag"])
+    assert ds_no_inv["metadata"]["imag_sign_inverted"] is False
+    assert ds_no_inv["metadata"]["imag_sign_inversion_source"] == "none"
+
+    # Truly inductive spectrum R + j*omega*L must NOT be inverted
+    z_ind = 10.0 + 1j * omega * 1e-2
+    ind_lines = ["Freq (Hz),Z' (Ohm),Z'' (Ohm)"]
+    for f_v, z_v in zip(freqs, z_ind, strict=True):
+        ind_lines.append(f"{f_v:.6g},{z_v.real:.6g},{z_v.imag:.6g}")
+    ds_ind = parse_eis_bytes(("\n".join(ind_lines) + "\n").encode("utf-8"), "inductive.csv")
+    s_ind = {item["name"]: item["values"] for item in ds_ind["series"]}
+    assert all(v > 0.0 for v in s_ind["z_imag"])
+    assert ds_ind["metadata"]["imag_sign_inverted"] is False
+
+
+def test_parser_deduplication_partial_first_row_and_positional_fallback() -> None:
+    dup_csv = (
+        "Freq (Hz),Z' (Ohm),Z'' (Ohm)\n"
+        "1.0,10.0,-2.0\n"
+        "1.0,12.0,-4.0\n"
+        "10.0,7.0,-2.0\n"
+        "100.0,4.0,-1.0\n"
+    ).encode("utf-8")
+    with pytest.raises(ValueError, match="únicas"):
+        parse_eis_bytes(dup_csv, "dup.csv", deduplicate_frequencies=False)
+
+    ds_dedup = parse_eis_bytes(dup_csv, "dup.csv", deduplicate_frequencies=True)
+    s_dedup = {item["name"]: item["values"] for item in ds_dedup["series"]}
+    assert s_dedup["frequency"] == pytest.approx([1.0, 10.0, 100.0])
+    assert s_dedup["z_real"][0] == pytest.approx(11.0)
+    assert s_dedup["z_imag"][0] == pytest.approx(-3.0)
+    assert ds_dedup["metadata"]["duplicate_frequencies_merged"] == 1
+    assert any("duplicadas" in msg for msg in ds_dedup["metadata"]["warnings"])
+
+    partial_first = (
+        "Freq (Hz),Z' (Ohm),Z'' (Ohm),Phase (deg)\n"
+        "1.0,12.0,,-14.0\n"
+        "10.0,7.0,-2.0,\n"
+        "100.0,4.0,-1.0,-14.036\n"
+        "1000.0,2.0,-0.5,-14.036\n"
+    ).encode("utf-8")
+    ds_part = parse_eis_bytes(partial_first, "partial.csv")
+    s_part = {item["name"]: item["values"] for item in ds_part["series"]}
+    assert s_part["frequency"] == pytest.approx([10.0, 100.0, 1000.0])
+    assert ds_part["metadata"]["n_non_finite_discarded"] == 1
+
+    headerless = (
+        "1000, 10.0, -2.0\n"
+        "100, 15.0, -5.0\n"
+        "10, 30.0, -8.0\n"
+        "1, 60.0, -10.0\n"
+    ).encode("utf-8")
+    ds_pos = parse_eis_bytes(headerless, "no_header.txt")
+    s_pos = {item["name"]: item["values"] for item in ds_pos["series"]}
+    assert s_pos["frequency"] == pytest.approx([1.0, 10.0, 100.0, 1000.0])
+    assert ds_pos["metadata"]["column_detection"] == "positional_monotonic"
+    assert ds_pos["metadata"]["warnings"]
+
+
+def test_analysis_outlier_mask_derived_quantities_and_phase_wrap_protection() -> None:
+    import math
+
+    # Exact parallel R || C spectrum
+    r_val = 100.0
+    c_val = 1e-6
+    freqs = [10.0, 100.0, 1000.0, 10000.0]
+    re_vals: list[float] = []
+    im_vals: list[float] = []
+    for f_v in freqs:
+        omega = 2.0 * math.pi * f_v
+        y = (1.0 / r_val) + 1j * omega * c_val
+        z = 1.0 / y
+        re_vals.append(z.real)
+        im_vals.append(z.imag)
+
+    # Inject one outlier point and mask it out
+    res = analyze_spectrum(
+        [*freqs, 500.0],
+        [*re_vals, 1e6],
+        [*im_vals, 0.0],
+        outlier_mask=[False, False, False, False, True],
+    )
+    assert res["outlier_mask_applied"] is True
+    assert res["n_masked_excluded"] == 1
+    assert res["metrics"]["point_count"] == 4
+    assert res["units"] == {"frequency": "Hz", "impedance": "Ω", "phase": "°"}
+    assert res["derived"]["y_real_s"] == pytest.approx([1.0 / r_val] * 4)
+    assert res["derived"]["c_real_f"] == pytest.approx([c_val] * 4)
+    assert res["derived"]["tan_delta"][0] == pytest.approx(
+        1.0 / (2.0 * math.pi * freqs[0] * r_val * c_val)
+    )
+    json.dumps(res, allow_nan=False)
+
+    # Z'' == 0 -> tan_delta is None (never NaN/inf)
+    res_zero_im = analyze_spectrum([1.0, 10.0, 100.0], [10.0, 10.0, 10.0], [0.0, -1.0, 0.0])
+    assert res_zero_im["derived"]["tan_delta"][0] is None
+    assert res_zero_im["derived"]["tan_delta"][2] is None
+    json.dumps(res_zero_im, allow_nan=False)
+
+    # Smooth crossing across ±180° wrap-around must NOT report phase jump discontinuities
+    res_wrap = analyze_spectrum(
+        [1.0, 10.0, 100.0, 1000.0],
+        [-10.0, -10.0, -10.0, -10.0],
+        [-0.87, 0.87, 2.68, 4.66],
+        phase_deg=[-175.0, 175.0, 165.0, 155.0],
+    )
+    assert res_wrap["quality"]["phase_wrap_detected"] is True
+    assert res_wrap["quality"]["max_phase_step_deg"] == pytest.approx(10.0)
+    assert res_wrap["quality"]["phase_jump_count"] == 0
+
+
+def test_validate_kk_valid_corrupted_outlier_mask_and_cancel() -> None:
+    import numpy as np
+    from engine.plugins.eis.plugin import prepare_action
+
+    prepare_action("validate_kk")
+    freqs = np.geomspace(1e-2, 1e5, 45)
+    omega = 2.0 * np.pi * freqs
+    z = 12.0 + 150.0 / (1.0 + 150.0 * 2e-5 * np.power(1j * omega, 0.86))
+
+    progress: list[float] = []
+    kk_ok = handle_action(
+        "validate_kk",
+        {
+            "frequency_hz": freqs.tolist(),
+            "z_real_ohm": z.real.tolist(),
+            "z_imag_ohm": z.imag.tolist(),
+        },
+        lambda pct, _msg, _stage=None: progress.append(pct),
+        threading.Event(),
+    )
+    assert kk_ok["is_valid"] is True
+    assert kk_ok["residual_rms_pct"] < 0.2
+    assert kk_ok["status"] == "valid"
+    assert progress[0] > 0.0
+    assert progress[-1] == 100.0
+    json.dumps(kk_ok, allow_nan=False)
+
+    # Corrupted non-KK drift fails validation
+    z_bad = z.copy()
+    z_bad = z_bad + 80.0 * np.linspace(0.0, 1.0, freqs.size) * (1.0 - 0.5j)
+    kk_bad = handle_action(
+        "validate_kk",
+        {
+            "frequency_hz": freqs.tolist(),
+            "z_real_ohm": z_bad.real.tolist(),
+            "z_imag_ohm": z_bad.imag.tolist(),
+        },
+        _emit,
+        threading.Event(),
+    )
+    assert kk_bad["is_valid"] is False
+    assert kk_bad["residual_rms_pct"] > 1.0
+
+    # Single spike masked by outlier_mask recovers valid spectrum
+    z_spike = z.copy()
+    z_spike[20] += 500.0 - 500.0j
+    mask = [i == 20 for i in range(freqs.size)]
+    kk_masked = handle_action(
+        "validate_kk",
+        {
+            "frequency_hz": freqs.tolist(),
+            "z_real_ohm": z_spike.real.tolist(),
+            "z_imag_ohm": z_spike.imag.tolist(),
+            "outlier_mask": mask,
+        },
+        _emit,
+        threading.Event(),
+    )
+    assert kk_masked["is_valid"] is True
+    assert kk_masked["n_masked_excluded"] == 1
+
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(CancelledError) as exc:
+        handle_action(
+            "validate_kk",
+            {
+                "frequency_hz": freqs.tolist(),
+                "z_real_ohm": z.real.tolist(),
+                "z_imag_ohm": z.imag.tolist(),
+            },
+            _emit,
+            cancelled,
+        )
+    assert exc.value.code == -32001
+
+
+def test_fit_eec_models_derived_params_svd_errors_and_cancel() -> None:
+    import numpy as np
+    from engine.plugins.eis.plugin import prepare_action
+
+    prepare_action("fit_eec")
+    freqs = np.geomspace(1e-2, 1e5, 50)
+    omega = 2.0 * np.pi * freqs
+
+    # 1. randles_c
+    z_rc = 15.0 + 120.0 / (1.0 + 1j * omega * 120.0 * 3e-5)
+    fit_rc = handle_action(
+        "fit_eec",
+        {
+            "model": "randles_c",
+            "frequency_hz": freqs.tolist(),
+            "z_real_ohm": z_rc.real.tolist(),
+            "z_imag_ohm": z_rc.imag.tolist(),
+        },
+        _emit,
+        threading.Event(),
+    )
+    assert fit_rc["metrics"]["converged"] is True
+    assert fit_rc["parameters"]["R_s"] == pytest.approx(15.0, rel=1e-3)
+    assert fit_rc["parameters"]["R_ct"] == pytest.approx(120.0, rel=1e-3)
+    assert fit_rc["parameters"]["C_dl"] == pytest.approx(3e-5, rel=1e-3)
+    assert fit_rc["derived"]["c_eff_hsu_mansfeld_f"] == pytest.approx(3e-5, rel=1e-3)
+    assert fit_rc["derived"]["c_eff_brug_f"] == pytest.approx(3e-5, rel=1e-3)
+    json.dumps(fit_rc, allow_nan=False)
+
+    # 2. randles_cpe + Hsu-Mansfeld / Brug C_eff + f_c + SVD errors + outlier_mask
+    r_s, r_ct, q_val, n_exp = 10.0, 200.0, 5e-5, 0.85
+    z_cpe = r_s + r_ct / (1.0 + r_ct * q_val * np.power(1j * omega, n_exp))
+    z_cpe_noisy = z_cpe.copy()
+    z_cpe_noisy[10] += 800.0
+    mask = [i == 10 for i in range(freqs.size)]
+    progress: list[float] = []
+    fit_cpe = handle_action(
+        "fit_eec",
+        {
+            "model": "randles_cpe",
+            "frequency_hz": freqs.tolist(),
+            "z_real_ohm": z_cpe_noisy.real.tolist(),
+            "z_imag_ohm": z_cpe_noisy.imag.tolist(),
+            "outlier_mask": mask,
+        },
+        lambda pct, _msg, _stage=None: progress.append(pct),
+        threading.Event(),
+    )
+    assert fit_cpe["metrics"]["converged"] is True
+    assert fit_cpe["n_masked_excluded"] == 1
+    assert fit_cpe["parameters"]["R_s"] == pytest.approx(r_s, rel=1e-2)
+    assert fit_cpe["parameters"]["R_ct"] == pytest.approx(r_ct, rel=1e-2)
+    assert fit_cpe["parameters"]["Q"] == pytest.approx(q_val, rel=1e-2)
+    assert fit_cpe["parameters"]["n"] == pytest.approx(n_exp, rel=1e-2)
+    expected_hm = (q_val ** (1.0 / n_exp)) * (r_ct ** ((1.0 - n_exp) / n_exp))
+    expected_brug = (q_val ** (1.0 / n_exp)) * (((r_s * r_ct) / (r_s + r_ct)) ** ((1.0 - n_exp) / n_exp))
+    expected_fc = 1.0 / (2.0 * np.pi * (r_ct * q_val) ** (1.0 / n_exp))
+    assert fit_cpe["derived"]["c_eff_hsu_mansfeld_f"] == pytest.approx(expected_hm, rel=1e-2)
+    assert fit_cpe["derived"]["c_eff_brug_f"] == pytest.approx(expected_brug, rel=1e-2)
+    assert fit_cpe["derived"]["f_c_hz"] == pytest.approx(expected_fc, rel=1e-2)
+    assert fit_cpe["jacobian"]["rank"] == 4
+    assert all(val is not None for val in fit_cpe["parameter_errors"].values())
+    assert progress[0] > 0.0
+    assert progress[-1] == 100.0
+    json.dumps(fit_cpe, allow_nan=False)
+
+    # 3. two_arcs_cpe (high-freq arc 1, low-freq arc 2)
+    z_2arc = (
+        8.0
+        + 50.0 / (1.0 + 50.0 * 1e-6 * np.power(1j * omega, 0.92))
+        + 250.0 / (1.0 + 250.0 * 2e-4 * np.power(1j * omega, 0.85))
+    )
+    fit_2arc = handle_action(
+        "fit_eec",
+        {
+            "model": "two_arcs_cpe",
+            "frequency_hz": freqs.tolist(),
+            "z_real_ohm": z_2arc.real.tolist(),
+            "z_imag_ohm": z_2arc.imag.tolist(),
+        },
+        _emit,
+        threading.Event(),
+    )
+    assert fit_2arc["metrics"]["converged"] is True
+    assert fit_2arc["metrics"]["residual_rms_pct"] < 0.5
+    assert fit_2arc["parameters"]["R_s"] == pytest.approx(8.0, rel=5e-2)
+    assert fit_2arc["parameters"]["R_1"] == pytest.approx(50.0, rel=5e-2)
+    assert fit_2arc["parameters"]["R_2"] == pytest.approx(250.0, rel=5e-2)
+    assert fit_2arc["derived"]["f_c_1_hz"] > fit_2arc["derived"]["f_c_2_hz"]
+    assert len(fit_2arc["arcs"]) == 2
+    json.dumps(fit_2arc, allow_nan=False)
+
+    # Cancellation
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(CancelledError) as exc:
+        handle_action(
+            "fit_eec",
+            {
+                "model": "randles_cpe",
+                "frequency_hz": freqs.tolist(),
+                "z_real_ohm": z_cpe.real.tolist(),
+                "z_imag_ohm": z_cpe.imag.tolist(),
+            },
+            _emit,
+            cancelled,
+        )
+    assert exc.value.code == -32001
