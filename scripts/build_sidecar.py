@@ -15,6 +15,7 @@ HIDDEN_IMPORTS = (
     "engine.core",
     "engine.core.batch",
     "engine.core.style",
+    "engine.core.tabular",
     "scipy.optimize",
     "pandas",
     "scipy.signal",
