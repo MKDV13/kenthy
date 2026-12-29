@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kenthy.dev/schemas/dataset.schema.json",
   "title": "Kenthy Scientific Dataset and .kenthy Project Envelope",
-  "description": "Standardized scientific dataset format and versioned project.json envelope stored inside .kenthy ZIP archives; legacy .kth archives remain readable.",
+  "description": "Standardized scientific dataset format and versioned project.json envelope stored inside .kenthy ZIP archives.",
   "oneOf": [
     { "$ref": "#/$defs/dataset" },
     { "$ref": "#/$defs/kth_project" }

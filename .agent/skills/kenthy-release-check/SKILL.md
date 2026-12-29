@@ -85,6 +85,6 @@ git status --short
 ```
 
 Critério de aprovação:
-- Nenhuma artefato gerado ou temporário rastreado (`.venv\`, `ui\node_modules\`, `ui\dist\`, `src-tauri\target\`, logs, arquivos `.kth` temporários).
+- Nenhuma artefato gerado ou temporário rastreado (`.venv\`, `ui\node_modules\`, `ui\dist\`, `src-tauri\target\`, logs, arquivos `.kenthy` temporários).
 - `ui\package-lock.json` e `src-tauri\Cargo.lock` permanecem rastreados.
 - Apenas arquivos intencionais do escopo aparecem modificados ou prontos para commit.

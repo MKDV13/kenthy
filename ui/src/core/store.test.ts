@@ -340,13 +340,13 @@ describe("useWorkbenchStore", () => {
     useWorkbenchStore.getState().redo();
     expect(useWorkbenchStore.getState().project.plot_style?.palette).toBe("classic_lab");
 
-    // Simulate opening a Phase 1 .kth file without plot_style
+    // Simulate opening a Phase 1 .kenthy file without plot_style
     const legacy = createEmptyProject("Legado Fase 1");
     delete legacy.plot_style;
     const savedPayloads: Array<{ path: string; plotStyle: unknown }> = [];
     let selectedSaveName: string | undefined;
     const { adapter } = makeMockBridge({
-      pickOpenProjectPath: async () => "C:\\tmp\\legacy.kth",
+      pickOpenProjectPath: async () => "C:\\tmp\\legacy.kenthy",
       loadProjectFile: async () => legacy,
       pickSaveProjectPath: async (defaultName) => {
         selectedSaveName = defaultName;

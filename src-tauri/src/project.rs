@@ -135,7 +135,7 @@ fn temp_sibling_path(target: &Path) -> PathBuf {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("project");
-    parent.join(format!(".{stem}.{}.kth.tmp", Uuid::new_v4()))
+    parent.join(format!(".{stem}.{}.kenthy.tmp", Uuid::new_v4()))
 }
 
 pub fn save_kth_file(path: &Path, project: &KthProject) -> Result<(), ProjectError> {

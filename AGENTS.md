@@ -2,7 +2,7 @@
 
 Kenthy is a desktop scientific workbench for Materials Science built with:
 - **Python Scientific Engine** (`engine/`) — JSON-RPC 2.0 NDJSON sidecar over `stdin`/`stdout`.
-- **Rust Desktop Shell** (`src-tauri/`) — Tauri v2 host managing windowing, sidecar lifecycle, logging, and `.kth` archives.
+- **Rust Desktop Shell** (`src-tauri/`) — Tauri v2 host managing windowing, sidecar lifecycle, logging, and `.kenthy` archives.
 - **Workbench UI** (`ui/`) — React + strict TypeScript + Vite + Zustand.
 - **Shared Contracts** (`schemas/`) — JSON Schema Draft 2020-12 as the single source of truth.
 
@@ -26,13 +26,13 @@ Kenthy is a desktop scientific workbench for Materials Science built with:
    - Serialize JSON with `allow_nan=False` so `NaN`, `Infinity`, and `-Infinity` are never emitted.
 
 4. **Contract-first schema governance**
-   - Update `schemas/*.schema.json` before changing wire envelopes, plugin manifests, or `.kth` project format.
+   - Update `schemas/*.schema.json` before changing wire envelopes, plugin manifests, or `.kenthy` project format.
    - Mirror schema changes across Python (`engine/`), Rust (`src-tauri/`), and TypeScript (`ui/src/core/types.ts`).
 
 5. **Testing & scope hygiene**
    - Python tests live in `tests/`, run with `-q`, and must isolate all filesystem writes inside `tmp_path`.
    - Work in focused, reviewable batches/phases without pulling unrelated scientific physics or dependencies ahead of schedule.
-   - Never commit `.venv/`, `ui/node_modules/`, `ui/dist/`, `src-tauri/target/`, logs, or temporary `.kth` files. Keep `ui/package-lock.json` and `src-tauri/Cargo.lock` tracked.
+   - Never commit `.venv/`, `ui/node_modules/`, `ui/dist/`, `src-tauri/target/`, logs, or temporary `.kenthy` files. Keep `ui/package-lock.json` and `src-tauri/Cargo.lock` tracked.
 
 ### Layer Boundaries & Core Reuse
 - Reuse shared `engine/core/` utilities (`batch`, `export_bundle`, `json_safe`, `plotting`, `style`, `tabular`) instead of duplicating atomic writers, JSON sanitizers, rendering locks, or tabular parsers inside plugins.

@@ -177,7 +177,7 @@ function createTauriAdapter(): BridgeAdapter {
       const result = await open({
         multiple: false,
         directory: false,
-        filters: [{ name: "Projeto Kenthy", extensions: ["kenthy", "kth"] }],
+        filters: [{ name: "Projeto Kenthy", extensions: ["kenthy"] }],
       });
       return typeof result === "string" ? result : null;
     },
@@ -185,7 +185,7 @@ function createTauriAdapter(): BridgeAdapter {
       const { save } = await import("@tauri-apps/plugin-dialog");
       const result = await save({
         defaultPath: defaultName,
-        filters: [{ name: "Projeto Kenthy", extensions: ["kenthy", "kth"] }],
+        filters: [{ name: "Projeto Kenthy", extensions: ["kenthy"] }],
       });
       return typeof result === "string" ? result : null;
     },
